@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .context import read_context
+from .context import read_versioned_context
 from .legacy import export_legacy, import_legacy
 from .loci import extract_loci, read_focals
 from .neighbors import build_batch, build_context
@@ -142,16 +143,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
         elif args.command == "validate":
             mapping = read_focals(args.focal_tsv) if args.focal_tsv else None
-            rows = read_context(args.in_file, mapping)
+            version, rows = read_versioned_context(args.in_file, mapping)
             count = sum(row.record_type == "focal" for row in rows)
             print(
-                f"LOCUSKIT context v{2 if any(r.circular_length for r in rows) else 1}: {count} focal records, {len(rows) - count} neighbor records"
+                f"LOCUSKIT context v{version}: {count} focal records, {len(rows) - count} neighbor records"
             )
         elif args.command == "import-legacy":
             import_legacy(args.in_file, args.out_file, args.focal_tsv)
         else:
             export_legacy(args.in_file, args.out_file)
-    except (OSError, ValueError, EOFError) as error:
+    except (OSError, ValueError, EOFError, csv.Error) as error:
         print(f"locuskit: {error}", file=sys.stderr)
         return 2
     return 0

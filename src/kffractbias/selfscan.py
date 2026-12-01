@@ -170,10 +170,12 @@ def scan_self(
             left, right, score = map(int, point)
             blocks[membership[nearest]].append((left, right, score))
 
-    write_blocks(output.parent / "self.self.lifted.anchors", blocks, genes)
+    lifted = output.parent / "self.self.lifted.anchors"
+    write_blocks(lifted, blocks, genes)
     write_self_evidence(blocks, genes, output.parent)
     if screening == "none":
-        write_blocks(output, blocks, genes)
+        if output != lifted:
+            write_blocks(output, blocks, genes)
         return
     assert depth is not None
     selected = select_quota(blocks, genes, depth)

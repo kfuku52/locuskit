@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -17,15 +17,14 @@ from .analysis import (
     calculate_fractionation_bias,
     preflight_analysis,
 )
-from .io import sha256_file, validate_disjoint_identifiers
+from .io import map_annotation, sha256_file, validate_disjoint_identifiers
 from .jcvi import (
     PreparedGenome,
-    prepare_genome,
     run_pairwise_synteny,
     run_self_synteny,
     validate_quota,
 )
-from .run import RunContext, analysis_run
+from .run import RunContext, analysis_run, validate_prefix
 
 
 def _path(value: str) -> Path:
@@ -40,13 +39,10 @@ def _output_path(value: str) -> Path:
 
 
 def _prefix(value: str) -> str:
-    if (
-        not value
-        or Path(value).name != value
-        or value in {".", ".."}
-        or any(ord(character) < 32 or ord(character) == 127 for character in value)
-    ):
-        raise argparse.ArgumentTypeError("prefix must be a non-empty filename component")
+    try:
+        validate_prefix(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
     return value
 
 
@@ -518,12 +514,7 @@ def command_compare(args: argparse.Namespace) -> int:
                 target_bed=synteny.target.bed_path,
                 query_bed=synteny.query.bed_path,
                 metadata=metadata,
-                additional_inputs={
-                    "source_target_cds": args.target_cds,
-                    "source_target_gff": args.target_gff,
-                    "source_query_cds": args.query_cds,
-                    "source_query_gff": args.query_gff,
-                },
+                additional_inputs=source_inputs,
             ),
             run=run,
         )
@@ -611,10 +602,7 @@ def command_selfcompare(args: argparse.Namespace) -> int:
                 target_bed=synteny.genome.bed_path,
                 query_bed=synteny.genome.bed_path,
                 metadata=metadata,
-                additional_inputs={
-                    "source_cds": args.cds,
-                    "source_gff": args.gff,
-                },
+                additional_inputs=source_inputs,
             ),
             run=run,
         )
@@ -624,39 +612,26 @@ def command_selfcompare(args: argparse.Namespace) -> int:
 
 def command_validate(args: argparse.Namespace) -> int:
     _check_feature_attribute_pairs(args)
-    with tempfile.TemporaryDirectory(prefix="kffractbias_validate_") as temporary:
-        target = prepare_genome(
-            "target",
-            args.target_cds,
-            args.target_gff,
-            temporary,
-            feature=args.target_feature,
-            attribute=args.target_attribute,
+    mappings = {
+        label: map_annotation(
+            getattr(args, f"{label}_cds"),
+            getattr(args, f"{label}_gff"),
+            feature=getattr(args, f"{label}_feature"),
+            attribute=getattr(args, f"{label}_attribute"),
             minimum_mapping_fraction=args.minimum_mapping_fraction,
             isoform_policy=args.isoform_policy,
         )
-        query = prepare_genome(
-            "query",
-            args.query_cds,
-            args.query_gff,
-            temporary,
-            feature=args.query_feature,
-            attribute=args.query_attribute,
-            minimum_mapping_fraction=args.minimum_mapping_fraction,
-            isoform_policy=args.isoform_policy,
+        for label in ("target", "query")
+    }
+    if args.pairwise:
+        validate_disjoint_identifiers(
+            (g.gene_id for g in mappings["target"].genes),
+            (g.gene_id for g in mappings["query"].genes),
+            "CDS/GFF",
         )
-        if args.pairwise:
-            validate_disjoint_identifiers(
-                (gene.gene_id for gene in target.mapping.genes),
-                (gene.gene_id for gene in query.mapping.genes),
-                "CDS/GFF",
-            )
     print(
         json.dumps(
-            {
-                "target": target.mapping.metadata(),
-                "query": query.mapping.metadata(),
-            },
+            {label: mapping.metadata() for label, mapping in mappings.items()},
             indent=2,
             sort_keys=True,
         )
@@ -738,7 +713,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             return 0
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, EOFError, csv.Error, RuntimeError, ValueError) as exc:
         print(f"kffractbias: error: {exc}", file=sys.stderr)
         return 2
     parser.error(f"unknown command: {args.command}")

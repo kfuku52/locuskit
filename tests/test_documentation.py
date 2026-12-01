@@ -18,18 +18,26 @@ from documentation import (
 )
 
 from kffractbias.cli import build_parser, main
+from locuskit.cli import main as locuskit_main
+from locuskit.cli import parser as locuskit_parser
 
 
 @pytest.mark.parametrize("document", DOCUMENTS, ids=lambda path: str(path.relative_to(ROOT)))
 def test_documented_cli_commands_parse(document, monkeypatch):
     # Most README paths are placeholders; syntax checks must not require real genomes.
     monkeypatch.setattr("kffractbias.cli._path", Path)
-    parser = build_parser()
-    for command in cli_commands(document):
-        try:
-            parser.parse_args(command.argv)
-        except SystemExit as exc:
-            pytest.fail(f"Invalid CLI example at {document}:{command.line}: {exc}")
+    fractbias = build_parser()
+    for name, parser in [("kffractbias", fractbias), ("locuskit", locuskit_parser())]:
+        for command in cli_commands(document, name):
+            args = command.argv
+            try:
+                if name == "locuskit" and args[:1] == ("fractbias",):
+                    fractbias.parse_args(args[1:])
+                else:
+                    parser.parse_args(args)
+            except SystemExit as exc:
+                if exc.code:
+                    pytest.fail(f"Invalid CLI example at {document}:{command.line}: {exc}")
 
 
 def heading_ids(path):
@@ -98,6 +106,20 @@ def test_minimal_documented_command_produces_expected_retention(tmp_path, monkey
         ("chrB", 3): 50,
     }
     assert not list(output.glob("*.plot.*"))
+
+
+def test_neighborhood_quick_start(tmp_path, monkeypatch, capsys):
+    shutil.copytree(ROOT / "examples/neighborhoods", tmp_path / "examples/neighborhoods")
+    monkeypatch.chdir(tmp_path)
+    commands = [
+        cmd.argv
+        for cmd in cli_commands(ROOT / "README.md", "locuskit")
+        if cmd.argv[0] in {"loci", "neighbors", "validate"}
+    ]
+    assert [cmd[0] for cmd in commands] == ["loci", "neighbors", "validate"]
+    for args in commands:
+        assert locuskit_main([arg.replace("$work/", str(tmp_path) + "/") for arg in args]) == 0
+    assert "2 focal records, 4 neighbor records" in capsys.readouterr().out
 
 
 def test_annotation_generator_and_documented_validation(tmp_path, monkeypatch, capsys):

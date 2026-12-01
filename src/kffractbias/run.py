@@ -145,6 +145,7 @@ class RunContext:
     inputs: dict[str, dict[str, str]] = field(default_factory=dict)
     timings: dict[str, float] = field(default_factory=dict)
     _reads: dict[str, Path] = field(default_factory=dict)
+    _snapshots: dict[Path, Path] = field(default_factory=dict)
     _checks: dict[Path, str] = field(default_factory=dict)
     _active: bool = field(default=False, init=False)
     _committed: bool = field(default=False, init=False)
@@ -182,20 +183,23 @@ class RunContext:
                 continue
             if not source.is_file():
                 raise ValueError(f"Input must be a regular file: {source}")
-            expected = sha256_file(source)
-            if source.is_relative_to(self.staging_dir):
-                frozen = source
+            if source in self._snapshots:
+                frozen = self._snapshots[source]
+                expected = self._checks[source]
             else:
-                directory = self.staging_dir / "inputs"
-                directory.mkdir(exist_ok=True)
-                frozen = directory / f"{len(self.inputs)}-{source.name}"
-                shutil.copyfile(source, frozen)
-                if sha256_file(frozen) != expected or sha256_file(source) != expected:
-                    raise RuntimeError(f"Input files changed while taking a snapshot: {label}")
+                expected = sha256_file(source)
+                frozen = source
+                if not source.is_relative_to(self.staging_dir):
+                    directory = self.staging_dir / "inputs"
+                    directory.mkdir(exist_ok=True)
+                    frozen = directory / f"{len(self.inputs)}-{source.name}"
+                    shutil.copyfile(source, frozen)
+                    if sha256_file(frozen) != expected or sha256_file(source) != expected:
+                        raise RuntimeError(f"Input files changed while taking a snapshot: {label}")
+                self._snapshots[source] = frozen
+                self._checks[source] = self._checks[frozen] = expected
             self.inputs[label] = {"path": str(self.published_path(source)), "sha256": expected}
             self._reads[label] = frozen
-            self._checks[source] = expected
-            self._checks[frozen] = expected
         return {label: self._reads[label] for label in inputs}
 
     def verify_inputs(self) -> None:
@@ -243,9 +247,12 @@ def analysis_run(
     synteny: bool = False,
     force: bool = False,
     keep_failed_work: bool = False,
+    result_paths: Mapping[str, Path] | None = None,
 ) -> Iterator[RunContext]:
     outputs = output_paths(output_dir, prefix)
     output_dir = outputs["genes"].parent
+    if result_paths is not None:
+        outputs = {**result_paths, "lock": outputs["lock"]}
     validate_separation(sources, outputs)
     with exclusive_output_lock(outputs["lock"]):
         for label, path in outputs.items():

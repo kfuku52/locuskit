@@ -63,8 +63,8 @@ report the annotation file and line number before alignment starts.
 The default mapping fraction is 1.0. The fraction is checked before isoform
 selection. GFF3 Parent/GTF gene_id relationships determine known loci; missing
 relationships are reported rather than guessed. GTF gene IDs remain distinct
-from transcript IDs with the same spelling. See the README for the
-error/longest/all isoform policies and the
+from transcript IDs with the same spelling. See the
+[FractBias guide](fractbias.md#compare-two-annotations-end-to-end) for isoform policies and the
 [annotation tutorial](../examples/annotations/README.md) for a synthetic example.
 
 **BED**
@@ -183,7 +183,7 @@ the schema. Consumers should use field names rather than JSON member order.
 | program, program_version | Program name and installed package version. |
 | analysis_mode | `pairwise_fractionation_bias` or `self_synteny_retention`. |
 | target_name, query_name | User-facing genome labels. |
-| runtime | Python/platform, installed package versions, and source identity; unavailable optional packages are null. |
+| runtime | Python/platform, installed package versions, and source identity. The LOCUSKIT distribution and optional `kffractbias` metadata shim are recorded separately. Unavailable packages are null. |
 | parameters | Window/step, denominator, resolved and requested synteny formats, resolved sequence lists, exclusion regex, unmatched-query flag, max_output_rows (combined data-row limit or null). |
 | counts | Input, selected, analyzed, pair, and output-row counts described below. |
 | inputs | Input labels mapped to original/final prepared paths and raw-file SHA-256 hashes. Source FASTA/GFF and prepared BED/CDS are recorded separately for comparisons. |

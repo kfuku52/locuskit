@@ -13,9 +13,8 @@ from pathlib import Path
 
 from .io import (
     AnnotationMapping,
-    annotation_to_genes,
     iter_fasta,
-    select_isoforms,
+    map_annotation,
     validate_disjoint_identifiers,
     write_bed,
 )
@@ -137,7 +136,7 @@ def _run_checked(command: tuple[str, ...], *, cwd: Path, description: str) -> No
         )
 
 
-def preflight_tools(aligner: str) -> None:
+def preflight_tools(aligner: str, *, require_quota: bool = True) -> None:
     if aligner not in {"last", "blast"}:
         raise ValueError("aligner must be 'last' or 'blast'")
     executables = ("lastal", "lastdb") if aligner == "last" else ("blastn", "makeblastdb")
@@ -146,14 +145,16 @@ def preflight_tools(aligner: str) -> None:
         raise RuntimeError(f"Missing alignment executables on PATH: {', '.join(missing)}")
     try:
         from jcvi.compara import catalog  # noqa: F401
-        from ortools.linear_solver import pywraplp
+
+        if require_quota:
+            from ortools.linear_solver import pywraplp
     except ImportError as exc:
         raise RuntimeError(
             "Synteny generation requires the compare extra. From the repository root, run "
             "python -m pip install '.[compare]' in your active environment, or run "
             "uv sync --locked --extra all and use uv run --no-sync kffractbias."
         ) from exc
-    if pywraplp.Solver.CreateSolver("SCIP") is None:
+    if require_quota and pywraplp.Solver.CreateSolver("SCIP") is None:
         raise RuntimeError("JCVI QUOTA-ALIGN requires the OR-Tools SCIP solver")
 
 
@@ -218,18 +219,14 @@ def prepare_genome(
     isoform_policy: str = "error",
 ) -> PreparedGenome:
     work_dir = Path(work_dir).resolve()
-    if not 0 < minimum_mapping_fraction <= 1:
-        raise ValueError("minimum mapping fraction must be greater than 0 and at most 1")
-    lengths = {identifier: len(sequence) for identifier, _header, sequence in iter_fasta(cds_path)}
-    fasta_ids = set(lengths)
-    mapping = annotation_to_genes(gff_path, fasta_ids, feature=feature, attribute=attribute)
-    mapping_fraction = mapping.matched_gene_count / mapping.fasta_gene_count
-    if mapping_fraction < minimum_mapping_fraction:
-        raise ValueError(
-            f"Only {mapping.matched_gene_count}/{mapping.fasta_gene_count} CDS identifiers mapped to {gff_path} "
-            f"({mapping_fraction:.1%}); required at least {minimum_mapping_fraction:.1%}"
-        )
-    mapping = select_isoforms(mapping, lengths, isoform_policy)
+    mapping = map_annotation(
+        cds_path,
+        gff_path,
+        feature=feature,
+        attribute=attribute,
+        minimum_mapping_fraction=minimum_mapping_fraction,
+        isoform_policy=isoform_policy,
+    )
     bed_path = work_dir / f"{label}.bed"
     cds_output_path = work_dir / f"{label}.cds"
     write_bed(mapping.genes, bed_path)
@@ -395,7 +392,7 @@ def run_self_synteny(
     )
     if before_alignment is not None:
         before_alignment(genome, genome)
-    preflight_tools(aligner)
+    preflight_tools(aligner, require_quota=screening == "quota")
     blast_commands = (
         _run_blast(genome, genome, work_dir, cpus, blast_task) if aligner == "blast" else ()
     )

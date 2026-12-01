@@ -323,6 +323,20 @@ def test_annotation_to_context_with_aliases_and_missing_data(tmp_path: Path) -> 
     assert main(["validate", "--in_file", str(output), "--focal_tsv", str(mapping)]) == 0
 
 
+def test_batch_preflights_new_output_names_on_destination_filesystem(tmp_path):
+    from locuskit.neighbors import _check_batch_outputs
+
+    probe = tmp_path / "case"
+    probe.touch()
+    first, second = tmp_path / "new/foo.tsv", tmp_path / "NEW/FOO.tsv"
+    if (tmp_path / "CASE").exists():
+        with pytest.raises(ValueError, match="Conflicting neighborhood output"):
+            _check_batch_outputs([first, second], [])
+    else:
+        _check_batch_outputs([first, second], [])
+    assert list(tmp_path.iterdir()) == [probe]
+
+
 def test_precomputed_hits_record_singletons_and_unsearched_genes(tmp_path: Path) -> None:
     loci = table(
         tmp_path / "loci.tsv",
@@ -507,6 +521,17 @@ def test_context_checks_genomic_direction_and_locus_identity(tmp_path: Path, cap
     other = dict(focal, focal_id="b", start=21, end=25, observed_downstream=0)
     assert validate(focal, dict(neighbor, start=20, end=25), other) == 2
     assert "Conflicting coordinates" in capsys.readouterr().err
+    missing = {
+        "schema_version": "1",
+        "record_type": "focal",
+        "focal_id": "b",
+        "species_id": "sp",
+        "status": "locus_missing",
+        "window": 1,
+    }
+    for status in ("annotation_missing", "locus_missing"):
+        assert validate(focal, dict(neighbor, start=20, end=25), dict(missing, status=status)) == 2
+        assert "missing" in capsys.readouterr().err
 
 
 def test_cli_reports_truncated_gzip(tmp_path: Path, capsys) -> None:

@@ -5,6 +5,22 @@ from locuskit.context import read_context
 from locuskit.replicons import locus_span
 
 
+def test_header_determines_version_even_without_a_circular_locus(tmp_path, capsys):
+    from locuskit.context import CIRCULAR_COLUMNS, ContextRow
+    from locuskit.loci import LOCUS_COLUMNS, read_loci
+    from locuskit.tables import write_table
+
+    path = tmp_path / "context.tsv"
+    missing = ContextRow("focal", "x", "s", window=1, status="annotation_missing")
+    for rows in ([], [missing.cells(extended=True)]):
+        write_table(path, CIRCULAR_COLUMNS, rows, [])
+        assert main(["validate", "--in_file", str(path)]) == 0
+        assert "context v2" in capsys.readouterr().out
+    write_table(path, (*LOCUS_COLUMNS, "topology"), [], [])
+    with pytest.raises(ValueError, match="incomplete replicon columns"):
+        read_loci(path)
+
+
 def test_physical_copies_wrap_and_validate(tmp_path):
     gff = tmp_path / "a.gff"
     gff.write_text(

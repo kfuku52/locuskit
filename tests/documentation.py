@@ -45,15 +45,15 @@ def shell_commands(document):
     return commands
 
 
-def cli_commands(document):
+def cli_commands(document, program="kffractbias"):
     commands = []
     for command in shell_commands(document):
         words = command.argv
-        if words[0] == "kffractbias":
+        if words[0] == program:
             arguments = words[1:]
-        elif words[:2] == ("uv", "run") and "kffractbias" in words:
-            arguments = words[words.index("kffractbias") + 1 :]
-        elif words[0] in {"python", "python3"} and words[1:3] == ("-m", "kffractbias"):
+        elif words[:2] == ("uv", "run") and program in words:
+            arguments = words[words.index(program) + 1 :]
+        elif words[0] in {"python", "python3"} and words[1:3] == ("-m", program):
             arguments = words[3:]
         else:
             continue

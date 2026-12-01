@@ -78,6 +78,24 @@ storage, and retains their groups. Genes missing from the protein FASTA keep
 their coordinates and an empty group. These groups describe sequence similarity. Locus conservation, event
 assignment and homology probabilities need further evidence.
 
+The built-in DIAMOND search uses `--max-target-seqs 2000` per query. This
+setting also affects which candidate alignments DIAMOND explores. To compare
+limits, use the same family neighborhood proteins as both database and query,
+keep the E-value cutoff fixed, and pass the resulting three-column hit table
+to LOCUSKIT. For example, with those proteins in `family.faa`, use `-k 0`
+to report all targets for which DIAMOND finds alignments:
+
+~~~bash
+diamond makedb --in family.faa --db family-db
+diamond blastp --query family.faa --db family-db --evalue 0.01 -k 0 \
+  --outfmt 6 qseqid sseqid evalue --out family.hits.tsv
+locuskit neighbors --focal_tsv mapping.tsv --loci_tsv loci.tsv --window 20 \
+  --hits_tsv family.hits.tsv --evalue_cutoff 0.01 --out_file family.context.tsv
+~~~
+
+Record the DIAMOND version and hit limit alongside the hit table.
+With `--hits_tsv`, only IDs present in the file provide evidence of a search.
+
 Add `--require_protein_match` with `--protein_fasta` to detect a mismatch
 between locus and FASTA identifiers. If a family has annotated neighbors, at
 least one must match a FASTA identifier. Families with partial protein coverage

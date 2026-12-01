@@ -39,9 +39,10 @@ def open_output(path: Path) -> Iterator[TextIO]:
             yield stream
 
 
-def read_table(
+@contextmanager
+def open_table(
     path: Path, required: tuple[str, ...], *, exact: bool = False, alternate: tuple[str, ...] = ()
-) -> Iterator[dict[str, str]]:
+) -> Iterator[tuple[tuple[str, ...], Iterator[dict[str, str]]]]:
     with open_text(path) as stream:
         reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None)
         header = next(reader, [])
@@ -53,14 +54,27 @@ def read_table(
             or (exact and tuple(header) != required and tuple(header) != alternate)
         ):
             raise ValueError(f"{path}: invalid header, expected {', '.join(required)}")
-        for line, row in enumerate(reader, 2):
-            if not row:
-                continue
-            if len(row) != len(header):
-                raise ValueError(f"{path}:{line}: expected {len(header)} columns, got {len(row)}")
-            if _CONTROL.search(" ".join(row)):
-                raise ValueError(f"{path}:{line}: control character in TSV field")
-            yield dict(zip(header, row, strict=True))
+
+        def rows() -> Iterator[dict[str, str]]:
+            for line, row in enumerate(reader, 2):
+                if not row:
+                    continue
+                if len(row) != len(header):
+                    raise ValueError(
+                        f"{path}:{line}: expected {len(header)} columns, got {len(row)}"
+                    )
+                if _CONTROL.search(" ".join(row)):
+                    raise ValueError(f"{path}:{line}: control character in TSV field")
+                yield dict(zip(header, row, strict=True))
+
+        yield tuple(header), rows()
+
+
+def read_table(
+    path: Path, required: tuple[str, ...], *, exact: bool = False, alternate: tuple[str, ...] = ()
+) -> Iterator[dict[str, str]]:
+    with open_table(path, required, exact=exact, alternate=alternate) as (_, rows):
+        yield from rows
 
 
 @contextmanager

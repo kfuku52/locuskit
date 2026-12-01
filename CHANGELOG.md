@@ -7,6 +7,14 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Apply the inclusive callable-fraction threshold at its boundary, validate
+  complete reference BEDs, and use captured inputs for comparison plots.
+  Document assessed and unknown zeros in masked locus tables.
+- Detect colliding neighborhood output names on the destination filesystem and
+  inconsistent context records. Reduce memory use when gathering batch
+  neighbors and sorting BEDs, and skip temporary BED/FASTA output during
+  annotation validation. Document the DIAMOND hit limit and precomputed-hit workflow.
+
 - Preserve literal quotes in GFF3 identifiers and recognize `##FASTA` only as
   a complete directive. Collect mapped coordinates and parent relationships
   in a single annotation scan to reduce repeated reads and peak memory.

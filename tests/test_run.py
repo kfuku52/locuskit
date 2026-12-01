@@ -46,6 +46,19 @@ def hold_run(output, ready, release):
             raise RuntimeError("test parent did not release worker")
 
 
+def test_shared_input_labels_use_the_same_snapshot_and_reject_changes(tmp_path):
+    source = tmp_path / "reference.bed"
+    source.write_text("original")
+    with analysis_run(tmp_path / "out", "demo", {"a": source}) as run:
+        source.write_text("changed")
+        paths = run.capture_inputs({"a": source, "b": source})
+        assert paths["a"] == paths["b"]
+        assert paths["b"].read_text() == "original"
+        assert run.inputs["a"] == run.inputs["b"]
+        with pytest.raises(RuntimeError, match="changed"):
+            run.commit({})
+
+
 @pytest.mark.parametrize("command", ["compare", "selfcompare", "calculate"])
 def test_all_commands_hold_the_same_lock_before_touching_work(tmp_path, command, capsys):
     paths = compare_inputs(tmp_path)

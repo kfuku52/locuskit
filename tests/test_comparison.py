@@ -1,5 +1,6 @@
 import csv
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,94 @@ def test_counts_zero_retention_inside_a_callable_interior(tmp_path):
     assert all(shared)
 
 
+@pytest.mark.parametrize("scope", ["shared", "pairwise"])
+def test_masked_locus_zero_and_syntenic_denominator(tmp_path, scope):
+    item = fixture(tmp_path)
+    # chr1 still has A hits but no callable B interior. On chr2 both
+    # interiors span t2_3, which has no remaining hits to either copy.
+    lines = item.synteny_file.read_text().splitlines(keepends=True)
+    item.synteny_file.write_text(
+        "".join(line for line in lines if "\tfirst1B" not in line and not line.startswith("t2_3\t"))
+    )
+    output = tmp_path / "report"
+    comparison_report(
+        manifest(tmp_path, [item]),
+        output,
+        comparison_scope=scope,
+        denominator="syntenic",
+        window_size=1,
+        minimum_anchors=2,
+        trim=0,
+    )
+    with (output / "comparison.loci.tsv").open() as stream:
+        loci = {row["target_gene"]: row for row in csv.DictReader(stream, delimiter="\t")}
+    assert (loci["t1_0"]["callable"], loci["t1_0"]["retained_copies"]) == ("0", "0")
+    assessed_zeros = {
+        gene
+        for gene, row in loci.items()
+        if row["callable"] == "1" and row["retained_copies"] == "0"
+    }
+    assert assessed_zeros == {"t2_3"}
+    with (output / "comparison.report_windows.tsv").open() as stream:
+        assert [row["start_gene"] for row in csv.DictReader(stream, delimiter="\t")] == [
+            "t2_0",
+            "t2_1",
+            "t2_2",
+            "t2_4",
+            "t2_5",
+        ]
+
+
+def test_inclusive_callable_fraction_boundary():
+    profile = [
+        {
+            "target_seqid": "c",
+            "target_gene": str(i),
+            "target_rank": i + 1,
+            "callable": i < 7,
+            "retained_copies": 1,
+            "expected_copies": 1,
+            "group_id": "G",
+            "copies": {},
+            "segments": {},
+        }
+        for i in range(100)
+    ]
+    for fraction, expected in [(0.07, 100), (0.071, None)]:
+        windows, _ = aligned_windows(
+            [profile],
+            window_size=100,
+            step_size=1,
+            denominator="all",
+            minimum_callable_fraction=fraction,
+        )
+        assert windows[0][0]["common_callable_genes"] == 7
+        assert windows[0][0]["total_percent"] == expected
+
+
+def test_reference_must_match_outside_selected_chromosomes(tmp_path):
+    a, b = fixture(tmp_path, "a"), fixture(tmp_path, "b")
+    other = tmp_path / "other.bed"
+    other.write_text(a.target_bed.read_text().replace("chr2\t0\t90", "chr2\t0\t91"))
+    path = manifest(tmp_path, [a, replace(b, target_bed=other)])
+    with pytest.raises(ValueError, match="Reference BED"):
+        comparison_report(path, tmp_path / "out", target_seqids=("chr1",))
+    assert not (tmp_path / "out/comparison.report.json").exists()
+
+
+def test_distinct_native_segments_cannot_share_a_serialized_label(tmp_path):
+    item = fixture(tmp_path)
+    item.query_bed.write_text(item.query_bed.read_text() + "x:y\t0\t90\tq1\nx\t0\t90\tq2\n")
+    item.mapping_file.write_text(item.mapping_file.read_text() + "q1\tG1\tA\tz\nq2\tG1\tA\ty:z\n")
+    item.synteny_file.write_text("###\nt1_0\tq1\n###\nt1_1\tq2\n")
+    with pytest.raises(ValueError, match="Ambiguous sequence and segment"):
+        build_loci(item)
+    item.mapping_file.write_text(item.mapping_file.read_text().replace("q2\tG1\tA", "q2\tG1\tB"))
+    _, rows, _ = build_loci(item, raw=True)
+    assert rows[0]["copies"] == {"G1:A": 1}
+    assert rows[1]["copies"] == {"G1:B": 1}
+
+
 def test_duplicate_fragment_hits_are_one_copy(tmp_path):
     item = fixture(tmp_path)
     item.query_bed.write_text(item.query_bed.read_text() + "extra_fragment\t0\t90\textra\n")
@@ -94,9 +183,7 @@ def test_missing_copy_is_unknown_and_shared_windows_keep_one_denominator(tmp_pat
     a = fixture(tmp_path, "a")
     b = fixture(tmp_path, "b")
     # Keep the independent copy assignment but remove its collinear evidence.
-    b.synteny_file.write_text(
-        b.synteny_file.read_text().replace("t2_", "t1_").replace("\tb2", "\tb2")
-    )
+    b.synteny_file.write_text(b.synteny_file.read_text().replace("t2_", "t1_"))
     _, pa, _ = build_loci(a, minimum_anchors=2, trim=0)
     _, pb, _ = build_loci(b, minimum_anchors=2, trim=0)
     windows, shared = aligned_windows(
@@ -262,6 +349,9 @@ def test_plot_configuration_file_is_captured_and_validated(tmp_path):
     config.write_text("[]")
     with pytest.raises(ValueError, match="object"):
         comparison_report(path, tmp_path / "out", plot_config_file=config)
+    config.write_text('{"font_files": null}')
+    with pytest.raises(ValueError, match="font_files"):
+        comparison_report(path, tmp_path / "out", plot_config_file=config)
     config.write_text('{"representative_seqids":["chr1"],"width_pt":650,"height_pt":260}')
     report = comparison_report(
         path, tmp_path / "out", window_size=3, minimum_anchors=2, trim=0, plot_config_file=config
@@ -271,8 +361,6 @@ def test_plot_configuration_file_is_captured_and_validated(tmp_path):
 
 
 def test_five_copies_are_normalised_by_five_with_zero_and_duplicate_hits(tmp_path):
-    from dataclasses import replace
-
     item = fixture(tmp_path)
     original_bed = item.query_bed.read_text()
     original_map = item.mapping_file.read_text().splitlines()[1:]
@@ -338,6 +426,26 @@ def test_no_complete_callable_window_preserves_loci_and_explicit_empty_outputs(t
         (out / ("comparison." + ext)).exists()
         for ext in ["normalised.pdf", "raw.pdf", "profiles_all.pdf"]
     )
+
+
+def test_empty_plot_uses_selected_reference_and_snapshots(tmp_path, monkeypatch):
+    from kffractbias import comparison_plot
+
+    item = fixture(tmp_path)
+    path = manifest(tmp_path, [item])
+    original = comparison_plot.plot_comparison
+
+    def plot(items, *args, **kwargs):
+        assert items[0].target_bed != item.target_bed
+        assert items[0].mapping_file != item.mapping_file
+        return original(items, *args, **kwargs)
+
+    monkeypatch.setattr(comparison_plot, "plot_comparison", plot)
+    report = comparison_report(
+        path, tmp_path / "out", target_seqids=("chr2",), window_size=100, plot_config={}
+    )
+    assert report["plot"]["reference_seqids"] == ["chr2"]
+    assert report["plot"]["reference_gene_limits"] == {"chr2": [1, 6]}
 
 
 @pytest.mark.parametrize(

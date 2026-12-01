@@ -108,17 +108,16 @@ and saved as `preflight.json` in the synteny directory.
 
 ## Commands
 
-Analysis options come from CLI arguments and built-in defaults; the CLI does
-not load a configuration file or environment-variable overrides for analysis
-parameters. Relative input/output paths are resolved from the current working
-directory, and `~` is expanded. `PATH` determines which external aligner is
-found. Use `kffractbias COMMAND --help` for the options accepted by each command.
+Use `kffractbias COMMAND --help` for each command's options. The
+[`report` command](comparison.md) takes a manifest and an output directory
+and accepts a JSON plot configuration. `PATH` determines which aligner is used.
 
-Unless specified, analyses write to the current directory with prefix
+`calculate`, `compare`, and `selfcompare` default to the current directory with prefix
 `kffractbias`, use denominator `all`, and generate plots (requiring the plot
 extra). Window/step defaults and selection rules are in
 [calculation rules](methods.md). Comparison commands default to one CPU,
-C-score 0.7, and LAST; quota/depth has no default and must be supplied.
+C-score 0.7, and LAST. Supply a quota for `compare` and a depth for
+`selfcompare` with quota screening.
 `--cscore` and `--minimum-mapping-fraction` accept values greater than zero and
 at most one, not percentages. `--self-hit-percent` instead uses (0, 100].
 

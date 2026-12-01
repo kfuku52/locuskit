@@ -156,7 +156,7 @@ def _input_paths(config: AnalysisConfig) -> dict[str, Path]:
 
 def _runtime_metadata() -> dict[str, Any]:
     packages: dict[str, str | None] = {}
-    for distribution in ("kffractbias", "jcvi", "matplotlib", "ortools"):
+    for distribution in ("locuskit", "kffractbias", "jcvi", "matplotlib", "ortools"):
         try:
             packages[distribution] = version(distribution)
         except PackageNotFoundError:
@@ -203,15 +203,7 @@ def _prepare_directed_pairs(
     if analysis_mode != "self_synteny_retention":
         return input_pairs, input_pairs, {}
 
-    target_coordinates = {
-        gene_id: (gene.seqid, gene.start, gene.end, gene.strand)
-        for gene_id, gene in target_by_id.items()
-    }
-    query_coordinates = {
-        gene_id: (gene.seqid, gene.start, gene.end, gene.strand)
-        for gene_id, gene in query_by_id.items()
-    }
-    if target_coordinates != query_coordinates:
+    if target_by_id != query_by_id:
         raise ValueError(
             "Self-synteny retention requires identical target and query BED gene sets and coordinates"
         )
@@ -413,7 +405,6 @@ def _calculate(
             )
         pdf_path = outputs["plot_pdf"]
         png_path = outputs["plot_png"]
-    run.verify_inputs()
     output_hashes = {
         "genes": sha256_file(staged_genes),
         "windows": sha256_file(staged_windows),

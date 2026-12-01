@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import csv
 import json
-import math
 from collections import defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .io import Gene, open_text, read_bed, sha256_file
 from .provenance import source_metadata
-from .run import analysis_run, validate_prefix, validate_separation
+from .run import analysis_run, validate_prefix
 
 
 def table(path: Path, required: set[str]) -> list[dict[str, str]]:
@@ -139,6 +139,7 @@ def build_loci(
         raise ValueError("A copy mapping is required for callable profiles")
     called: dict[str, Any] = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
     detected: dict[str, Any] = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    segment_origins: dict[tuple[str, str, str], tuple[str, str]] = {}
     anchors = unassigned = interiors = 0
     for block in anchor_blocks(item.synteny_file, set(ranks), set(query)):
         buckets: dict[tuple[str, str, str, str], set[int]] = defaultdict(set)
@@ -149,7 +150,10 @@ def build_loci(
                 continue
             group, copy, segment = mapping[gene]
             # Segment identifiers are scoped to a native query sequence.
-            segment = query[gene].seqid + ":" + segment
+            origin = query[gene].seqid, segment
+            segment = ":".join(origin)
+            if segment_origins.setdefault((group, copy, segment), origin) != origin:
+                raise ValueError(f"Ambiguous sequence and segment identifier: {segment!r}")
             chrom, rank = ranks[ref]
             detected[ref][group][copy].add(segment)
             buckets[group, copy, chrom, segment].add(rank)
@@ -167,20 +171,19 @@ def build_loci(
     loci: list[dict[str, Any]] = []
     for locus in target:
         ref = locus.gene_id
-        candidates = [g for g, copies in called[ref].items() if set(copies) == labels.get(g)]
+        local_calls = called.get(ref, {})
+        local_hits = detected.get(ref, {})
+        candidates = [g for g, copies in local_calls.items() if copies.keys() == labels.get(g)]
         group = candidates[0] if len(candidates) == 1 else ""
-        calls = {
-            f"{g}:{c}": sorted(s) for g, copies in detected[ref].items() for c, s in copies.items()
-        }
         if raw:
-            values = dict.fromkeys(calls, 1)
-            segments = calls
-        elif group:
-            values = {
-                f"{group}:{c}": int(c in detected[ref].get(group, {}))
-                for c in sorted(labels[group])
+            segments = {
+                f"{g}:{c}": sorted(s) for g, copies in local_hits.items() for c, s in copies.items()
             }
-            segments = {f"{group}:{c}": sorted(s) for c, s in called[ref][group].items()}
+            values = dict.fromkeys(segments, 1)
+        elif group:
+            hits = local_hits.get(group, {})
+            values = {f"{group}:{c}": int(c in hits) for c in sorted(labels[group])}
+            segments = {f"{group}:{c}": sorted(s) for c, s in local_calls[group].items()}
         else:
             values, segments = {}, {}
         loci.append(
@@ -241,24 +244,23 @@ def aligned_windows(
         by_chr[profiles[0][i]["target_seqid"]].append(i)
     results: list[list[dict[str, Any]]] = [[] for _ in profiles]
     for chrom, indices in by_chr.items():
-        common = [0]
         totals = [[0] for _ in profiles]
         for i in indices:
-            common.append(common[-1] + int(shared[i]))
             for a, p in enumerate(profiles):
                 totals[a].append(totals[a][-1] + (p[i]["retained_copies"] if shared[i] else 0))
         for start in range(0, len(indices) - window_size + 1, step_size):
             end = start + window_size
             members = indices[start:end]
             valid = [i for i in members if shared[i]]
-            n = common[end] - common[start]
-            estimable = n >= math.ceil(window_size * minimum_callable_fraction)
+            n = len(valid)
+            estimable = n / window_size >= minimum_callable_fraction
             for a, p in enumerate(profiles):
                 count = totals[a][end] - totals[a][start]
                 copies: dict[str, float] = {}
                 segments: dict[str, str] = {}
-                groups = {p[i]["group_id"] for i in valid}
-                if estimable and (independent_copies or len(groups) == 1):
+                if estimable and (
+                    independent_copies or len({p[i]["group_id"] for i in valid}) == 1
+                ):
                     keys = set().union(*(p[i]["copies"] for i in valid))
                     for key in sorted(keys):
                         native = {s for i in valid for s in p[i]["segments"].get(key, [])}
@@ -293,13 +295,16 @@ def aligned_windows(
     return results, shared
 
 
-def write_rows(path: Path, rows: list[dict[str, Any]], fields: list[str] | None = None) -> None:
-    if not rows and fields is None:
-        raise ValueError("No rows to write")
-    with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(
-            handle, fieldnames=fields or list(rows[0]), delimiter="\t", lineterminator="\n"
-        )
+def write_rows(path: Path, rows: Iterable[dict[str, Any]], fields: list[str] | None = None) -> None:
+    if fields is None:
+        iterator = iter(rows)
+        first = next(iterator, None)
+        if first is None:
+            raise ValueError("No rows to write")
+        fields = list(first)
+        rows = chain((first,), iterator)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         for row in rows:
             writer.writerow(
@@ -339,16 +344,9 @@ def comparison_report(
         if plot_config is not None:
             raise ValueError("Specify a plot configuration object or file, not both")
         config_digest = sha256_file(plot_config_file)
-        plot_config = json.loads(plot_config_file.read_text())
+        plot_config = json.loads(plot_config_file.read_text(encoding="utf-8"))
         if not isinstance(plot_config, dict):
             raise ValueError("Plot configuration must be an object")
-        plot_config = {
-            **plot_config,
-            "font_files": [
-                str((plot_config_file.parent / p).resolve())
-                for p in plot_config.get("font_files", [])
-            ],
-        }
         sources["plot_config"] = plot_config_file.resolve()
     for item in items:
         for key in ["target_bed", "query_bed", "synteny_file", "mapping_file"]:
@@ -356,55 +354,57 @@ def comparison_report(
             if value is not None:
                 sources[item.analysis_id + ":" + key] = value
     config = dict(plot_config or {})
-    for i, name in enumerate(config.get("font_files", [])):
-        sources[f"font:{i}"] = Path(name).resolve()
+    font_files = config.get("font_files", [])
+    if not isinstance(font_files, (list, tuple)) or not all(
+        isinstance(name, (str, Path)) and name for name in font_files
+    ):
+        raise ValueError("font_files must be a list of font paths")
+    base = plot_config_file.parent if plot_config_file else Path.cwd()
+    font_sources = {f"font:{i}": (base / name).resolve() for i, name in enumerate(font_files)}
+    sources.update(font_sources)
+    if plot_config_file is not None or "font_files" in config:
+        config["font_files"] = [str(path) for path in font_sources.values()]
     validate_prefix(prefix)
     outputs = {
         key: output_dir.resolve() / f"{prefix}.{suffix}"
         for key, suffix in [
             ("loci", "loci.tsv"),
             ("windows", "report_windows.tsv"),
-            ("summary", "report.json"),
         ]
     }
     for kind in ["normalised", "raw"]:
         for ext in ["pdf", "png", "svg"]:
             outputs[kind + "_" + ext] = output_dir.resolve() / f"{prefix}.{kind}.{ext}"
     outputs["all_pdf"] = output_dir.resolve() / f"{prefix}.profiles_all.pdf"
-    validate_separation(sources, outputs)
-    with analysis_run(output_dir, prefix, sources) as run:
+    outputs["summary"] = output_dir.resolve() / f"{prefix}.report.json"
+    with analysis_run(output_dir, prefix, sources, result_paths=outputs) as run:
         frozen = run.capture_inputs(sources)
         if sha256_file(frozen["manifest"]) != manifest_digest:
             raise RuntimeError("Manifest changed during preparation")
         if config_digest is not None and sha256_file(frozen["plot_config"]) != config_digest:
             raise RuntimeError("Plot configuration changed during preparation")
         profiles, audits, reference = [], [], None
+        captured_items = []
         for item in items:
-            values = {
-                k: frozen[item.analysis_id + ":" + k]
-                for k in ["target_bed", "query_bed", "synteny_file", "mapping_file"]
-                if getattr(item, k) is not None
-            }
-            captured = ComparisonInput(
-                item.analysis_id,
-                item.species,
-                item.expected_copies,
-                values["target_bed"],
-                values["query_bed"],
-                values["synteny_file"],
-                values.get("mapping_file"),
+            label = item.analysis_id + ":"
+            captured = replace(
+                item,
+                target_bed=frozen[label + "target_bed"],
+                query_bed=frozen[label + "query_bed"],
+                synteny_file=frozen[label + "synteny_file"],
+                mapping_file=frozen.get(label + "mapping_file"),
             )
+            captured_items.append(captured)
             genes, loci, audit = build_loci(
                 captured, minimum_anchors=minimum_anchors, trim=trim, raw=raw
             )
+            if reference is not None and genes != reference:
+                raise ValueError("Reference BED coordinates differ across analyses")
+            reference = genes
             if target_seqids:
                 if set(target_seqids) - {g.seqid for g in genes}:
                     raise ValueError("Unknown requested reference sequence")
                 loci = [r for r in loci if r["target_seqid"] in target_seqids]
-                genes = tuple(g for g in genes if g.seqid in target_seqids)
-            if reference is not None and genes != reference:
-                raise ValueError("Reference BED coordinates differ across analyses")
-            reference = genes
             profiles.append(loci)
             audits.append({"analysis_id": item.analysis_id, **audit})
         options: dict[str, Any] = {
@@ -430,7 +430,7 @@ def comparison_report(
         commit_paths: dict[Path, Path | None] = dict(stage)
         write_rows(
             stage[outputs["loci"]],
-            [
+            (
                 {
                     "analysis_id": item.analysis_id,
                     **r,
@@ -438,15 +438,15 @@ def comparison_report(
                 }
                 for item, p, mask in zip(items, profiles, masks, strict=True)
                 for i, r in enumerate(p)
-            ],
+            ),
         )
         write_rows(
             stage[outputs["windows"]],
-            [
+            (
                 {"analysis_id": item.analysis_id, **r}
                 for item, p in zip(items, windows, strict=True)
                 for r in p
-            ],
+            ),
             fields=[
                 "analysis_id",
                 "target_seqid",
@@ -468,7 +468,18 @@ def comparison_report(
         if plot_config is not None:
             from .comparison_plot import plot_comparison
 
-            plot = plot_comparison(items, windows, commit_paths, outputs, config)
+            plot = plot_comparison(
+                captured_items,
+                windows,
+                commit_paths,
+                outputs,
+                {**config, "font_files": [str(frozen[label]) for label in font_sources]},
+                target_seqids=target_seqids,
+            )
+            font_names = {str(frozen[label]): str(path) for label, path in font_sources.items()}
+            plot["font_hashes"] = {
+                font_names.get(name, name): digest for name, digest in plot["font_hashes"].items()
+            }
         else:
             for key in list(outputs):
                 if key not in {"loci", "windows", "summary"}:

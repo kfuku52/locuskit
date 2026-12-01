@@ -18,10 +18,12 @@ def plot_comparison(
     staged: dict[Path, Path | None],
     outputs: dict[str, Path],
     config: dict[str, Any],
+    *,
+    target_seqids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    import matplotlib
+    from .plotting import preflight_plot
 
-    matplotlib.use("Agg")
+    preflight_plot()
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
     from matplotlib.backends.backend_pdf import PdfPages
@@ -116,12 +118,15 @@ def plot_comparison(
         unused_colours[item.analysis_id] = sorted(set(requested) - observed_labels, key=natural_key)
     default_family = "DejaVu Sans"
     family = config.get("font_family", default_family)
-    size = float(config.get("font_size", 8))
-    width, height = (
-        float(config.get("width_pt", 518.4)),
-        float(config.get("height_pt", 180 * len(items))),
-    )
-    dpi = int(config.get("dpi", 300))
+    if not isinstance(family, str) or not family.strip():
+        raise ValueError("font_family must name a font")
+    try:
+        size = float(config.get("font_size", 8))
+        width = float(config.get("width_pt", 518.4))
+        height = float(config.get("height_pt", 180 * len(items)))
+        dpi = int(config.get("dpi", 300))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Plot dimensions, DPI and font size must be positive and finite") from exc
     if not all(math.isfinite(v) and v > 0 for v in [size, width, height, dpi]):
         raise ValueError("Plot dimensions, DPI and font size must be positive and finite")
     font_files = config.get("font_files", [])
@@ -137,10 +142,13 @@ def plot_comparison(
     reference_counts = Counter(g.seqid for g in read_bed(items[0].target_bed))
     reference_names = set(reference_counts)
     chromosomes = config.get(
-        "reference_seqids", sorted(observed or reference_names, key=natural_key)
+        "reference_seqids",
+        sorted(set(target_seqids) or observed or reference_names, key=natural_key),
     )
     if (
-        not chromosomes
+        not isinstance(chromosomes, (tuple, list))
+        or not all(isinstance(c, str) for c in chromosomes)
+        or not chromosomes
         or len(set(chromosomes)) != len(chromosomes)
         or observed - set(chromosomes)
         or set(chromosomes) - reference_names
@@ -148,7 +156,9 @@ def plot_comparison(
         raise ValueError("Unknown, duplicate or incomplete reference sequence display order")
     representatives = config.get("representative_seqids", chromosomes[:3])
     if (
-        not representatives
+        not isinstance(representatives, (tuple, list))
+        or not all(isinstance(c, str) for c in representatives)
+        or not representatives
         or len(set(representatives)) != len(representatives)
         or set(representatives) - set(chromosomes)
     ):
@@ -175,9 +185,12 @@ def plot_comparison(
             if not text.get_visible() or not text.get_text() or text in unused:
                 continue
             path = text.get_fontproperties().get_file()
-            if path is None or font_manager.FontProperties(fname=path).get_name() != family:
+            if path is None:
                 raise ValueError("Figure resolved an unexpected font")
-            fonts[path] = sha256_file(path)
+            if path not in fonts:
+                if font_manager.FontProperties(fname=path).get_name() != family:
+                    raise ValueError("Figure resolved an unexpected font")
+                fonts[path] = sha256_file(path)
             box = text.get_window_extent(renderer)
             if (
                 box.x0 < -1

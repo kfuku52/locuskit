@@ -1,6 +1,6 @@
 ---
 name: check-cli-docs
-description: Verify kfFractBias CLI and documentation changes against the parser and the existing temporary-directory example tests. Use for CLI flags, README/docs, or synthetic tutorial edits, not real-genome analysis or release validation.
+description: Verify LOCUSKIT and FractBias CLI documentation against their parsers and temporary-directory example tests.
 ---
 
 # Check CLI documentation
@@ -10,7 +10,7 @@ Run from the repository root. Read the relevant diff and
 [CONTRIBUTING](../../../CONTRIBUTING.md#choosing-checks) for setup and test tiers.
 
 1. Identify affected commands and expected values in the maintained Markdown.
-   Compare flags/defaults with `src/kffractbias/cli.py`; for changed numerical
+   Compare flags/defaults with `src/locuskit/cli.py` or `src/kffractbias/cli.py`; for changed numerical
    claims consult `docs/methods.md` and `docs/formats.md`.
 2. Run the existing checks:
 
@@ -19,10 +19,10 @@ Run from the repository root. Read the relevant diff and
    ```
 
    `tests/documentation.py` discovers root, docs, and examples Markdown.
-   It parses CLI examples without requiring placeholder input files. The two
+   It parses CLI examples without requiring placeholder input files. The
    execution tests in `tests/test_documentation.py` copy/generate synthetic
-   inputs under pytest temporary directories, run calculate/validate, and
-   assert retention and mapping counts. Do not run the tutorial shell commands
+   inputs under pytest temporary directories, run the neighborhood quick start
+   and FractBias calculate/validate, and assert neighborhood, retention and mapping counts. Do not run the tutorial shell commands
    in the checkout as a substitute: their named output directories can persist
    or overwrite earlier results.
 3. Review the coverage boundary. Shell fences must be bash/sh/shell/console.

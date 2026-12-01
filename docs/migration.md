@@ -65,7 +65,7 @@ Retained pairwise anchors can be reused with `calculate`; retained self anchors
 require `calculate --self` and the same BED on both axes. That reuse changes
 profiling only. It cannot repair anchors lost or incorrectly selected by an
 older aligner, self filter, or quota stage. See the reuse commands in the
-[README](../README.md) and [calculation rules](methods.md).
+[FractBias output guide](fractbias.md#outputs) and [calculation rules](methods.md).
 
 ## Independent reports in 0.2.0.dev7
 
@@ -73,3 +73,8 @@ older aligner, self filter, or quota stage. See the reuse commands in the
 shared reports keep schema 1, their columns, and numerical behavior. Consumers
 of pairwise reports must read per-analysis counts and `callable_genes`; see
 [comparison reports](comparison.md#independent-pairwise-reports).
+
+When rerunning reports with partial coverage, windows exactly at the requested
+callable fraction now pass the inclusive threshold. Earlier versions could
+drop such windows through floating-point rounding. All reference BEDs must
+agree across the full genome even when only selected chromosomes are reported.

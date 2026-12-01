@@ -592,6 +592,29 @@ def annotation_to_genes(
     )
 
 
+def map_annotation(
+    cds_path: str | Path,
+    gff_path: str | Path,
+    *,
+    feature: str | None,
+    attribute: str | None,
+    minimum_mapping_fraction: float,
+    isoform_policy: str,
+) -> AnnotationMapping:
+    if not 0 < minimum_mapping_fraction <= 1:
+        raise ValueError("minimum mapping fraction must be greater than 0 and at most 1")
+    lengths = {identifier: len(sequence) for identifier, _header, sequence in iter_fasta(cds_path)}
+    fasta_ids = set(lengths)
+    mapping = annotation_to_genes(gff_path, fasta_ids, feature=feature, attribute=attribute)
+    mapping_fraction = mapping.matched_gene_count / mapping.fasta_gene_count
+    if mapping_fraction < minimum_mapping_fraction:
+        raise ValueError(
+            f"Only {mapping.matched_gene_count}/{mapping.fasta_gene_count} CDS identifiers mapped to {gff_path} "
+            f"({mapping_fraction:.1%}); required at least {minimum_mapping_fraction:.1%}"
+        )
+    return select_isoforms(mapping, lengths, isoform_policy)
+
+
 def write_bed(genes: Iterable[Gene], path: str | Path) -> None:
     with Path(path).open("w", encoding="utf-8", newline="") as handle:
         handle.writelines(
@@ -628,11 +651,7 @@ def read_bed(path: str | Path) -> tuple[Gene, ...]:
             genes.append(Gene(columns[0], start, end, gene_id, strand))
     if not genes:
         raise ValueError(f"No BED records found in {path}")
-    return tuple(
-        sorted(
-            genes, key=lambda gene: (natural_key(gene.seqid), gene.start, gene.end, gene.gene_id)
-        )
-    )
+    return _ordered_genes(genes)
 
 
 def _unique_member(candidates: Iterable[str], identifiers: set[str]) -> str | None:

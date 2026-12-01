@@ -5,9 +5,9 @@ from __future__ import annotations
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -62,13 +62,7 @@ def extract(
         if focal.strand not in {"+", "-"}:
             result.append(replace(focal, window=window, status="orientation_unknown"))
             continue
-        sign = 1 if focal.strand == "+" else -1
-        left = min(window, index)
-        right = min(window, len(contig) - index - 1)
-        up, down = (left, right) if sign == 1 else (right, left)
-        if focal.circular_length is not None:
-            up = min(window, (len(contig) - 1) // 2)
-            down = min(window, len(contig) // 2)
+        up, down, neighbors = _neighborhood(contig, index, window)
         result.append(
             replace(
                 focal,
@@ -78,17 +72,36 @@ def extract(
                 observed_downstream=down,
             )
         )
-        for offset in range(-up, down + 1):
-            if offset:
-                neighbor = contig[(index + sign * offset) % len(contig)]
-                result.append(
-                    replace(
-                        positioned("neighbor", gene, neighbor),
-                        offset=offset,
-                        neighbor_id=neighbor.gene_id,
-                    )
+        for offset, neighbor in neighbors:
+            result.append(
+                replace(
+                    positioned("neighbor", gene, neighbor),
+                    offset=offset,
+                    neighbor_id=neighbor.gene_id,
                 )
+            )
     return result
+
+
+def _neighborhood(
+    contig: list[Locus], index: int, window: int
+) -> tuple[int, int, Iterator[tuple[int, Locus]]]:
+    focal = contig[index]
+    sign = 1 if focal.strand == "+" else -1
+    if focal.circular_length is not None:
+        up, down = min(window, (len(contig) - 1) // 2), min(window, len(contig) // 2)
+    else:
+        left, right = min(window, index), min(window, len(contig) - index - 1)
+        up, down = (left, right) if sign == 1 else (right, left)
+    return (
+        up,
+        down,
+        (
+            (offset, contig[(index + sign * offset) % len(contig)])
+            for offset in range(-up, down + 1)
+            if offset
+        ),
+    )
 
 
 def read_groups(path: Path) -> GroupMap:
@@ -277,38 +290,43 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
 
 
 def _check_batch_outputs(outputs: list[Path], inputs: list[Path]) -> None:
-    paths = {path.resolve() for path in inputs}
     identities = {identity for path in inputs if (identity := _file_identity(path)) is not None}
-    for output in outputs:
-        resolved, identity = output.resolve(), _file_identity(output)
-        if output.is_symlink() or (identity is not None and not output.is_file()):
-            raise ValueError(f"Invalid neighborhood output: {output}")
-        if resolved in paths or (identity is not None and identity in identities):
-            raise ValueError(f"Neighborhood output aliases another output or an input: {output}")
-        paths.add(resolved)
-        if identity is not None:
-            identities.add(identity)
-    resolved_outputs = {output.resolve() for output in outputs}
-    for output in resolved_outputs:
-        if any(parent in resolved_outputs for parent in output.parents):
-            raise ValueError(f"Neighborhood output would also be a directory: {output}")
+    with ExitStack() as stack:
+        probes: dict[tuple[int, int], Path] = {}
+        for output in outputs:
+            resolved, identity = output.resolve(), _file_identity(output)
+            if output.is_symlink() or (identity is not None and not output.is_file()):
+                raise ValueError(f"Invalid neighborhood output: {output}")
+            if identity is not None:
+                if identity in identities:
+                    raise ValueError(
+                        f"Neighborhood output aliases another output or an input: {output}"
+                    )
+                identities.add(identity)
+                continue
+            # Ask the destination filesystem to compare names even if neither exists yet.
+            parent = next(p for p in resolved.parents if p.exists())
+            stat = parent.stat()
+            key = stat.st_dev, stat.st_ino
+            if key not in probes:
+                probes[key] = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
+            candidate = probes[key] / resolved.relative_to(parent)
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                candidate.touch(exist_ok=False)
+            except (FileExistsError, NotADirectoryError) as exc:
+                raise ValueError(f"Conflicting neighborhood output path: {output}") from exc
 
 
 def _batch_neighbor_ids(
-    mappings: list[dict[str, str]],
-    loci: list[Locus],
+    positions: PositionIndex,
     window: int,
-    shared_index: tuple[PositionIndex, set[str]],
 ) -> set[str]:
-    focals: dict[str, dict[str, str]] = defaultdict(dict)
-    for mapping in mappings:
-        for gene, species in mapping.items():
-            focals[species][gene] = species
     return {
-        row.neighbor_id
-        for mapping in focals.values()
-        for row in extract(mapping, loci, window, index_data=shared_index)
-        if row.record_type == "neighbor"
+        neighbor.gene_id
+        for contig, index in positions.values()
+        if contig[index].strand in {"+", "-"}
+        for _, neighbor in _neighborhood(contig, index, window)[2]
     }
 
 
@@ -328,6 +346,8 @@ def build_batch(
     """Write independent neighborhood tables using one shared locus read."""
     if jobs < 1:
         raise ValueError("jobs must be positive")
+    if window < 1:
+        raise ValueError("Window must be a positive integer")
     sources = _homology_inputs(groups, hits, cutoff, proteins, threads, require_protein_match)
     tasks: list[tuple[Path, Path]] = []
     for row in read_table(manifest, ("focal_tsv", "out_file")):
@@ -346,9 +366,7 @@ def build_batch(
     shared_index = _index(
         loci, {(species, gene) for mapping in mappings for gene, species in mapping.items()}
     )
-    shared_groups = (
-        read_groups(groups) if groups is not None and len(tasks) > 1 and window > 0 else None
-    )
+    shared_groups = read_groups(groups) if groups is not None else None
     workspace = (
         tempfile.TemporaryDirectory(prefix="locuskit-batch-")
         if (proteins is not None or hits is not None) and len(tasks) > 1
@@ -359,7 +377,7 @@ def build_batch(
         hit_index = None
         duplicate_ids = None
         if temp is not None:
-            wanted = _batch_neighbor_ids(mappings, loci, window, shared_index)
+            wanted = _batch_neighbor_ids(shared_index[0], window)
             counts = Counter(locus.gene_id for locus in loci if locus.gene_id in wanted)
             duplicate_ids = {gene for gene, count in counts.items() if count > 1}
             if hits is not None:

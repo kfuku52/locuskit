@@ -56,6 +56,34 @@ def test_formats_cli(capsys):
     assert "synmap" in output
 
 
+def test_truncated_gzip_reports_input_error(tmp_path, capsys):
+    import gzip
+
+    bed = tmp_path / "self.bed.gz"
+    bed.write_bytes(gzip.compress(b"chr1\t0\t3\tg1\n")[:-4])
+    anchors = write(tmp_path / "pairs", "g1\tg2\n")
+    assert (
+        main(
+            [
+                "calculate",
+                "--self",
+                "--target-bed",
+                str(bed),
+                "--query-bed",
+                str(bed),
+                "--synteny",
+                str(anchors),
+                "--no-plot",
+                "--output-dir",
+                str(tmp_path),
+            ]
+        )
+        == 2
+    )
+    assert "kffractbias: error:" in capsys.readouterr().err
+    assert not (tmp_path / "kffractbias.summary.json").exists()
+
+
 @pytest.mark.parametrize(
     ("option", "value"),
     (

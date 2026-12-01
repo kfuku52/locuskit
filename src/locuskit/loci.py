@@ -9,7 +9,7 @@ from pathlib import Path
 from kffractbias.io import annotation_locus_order
 
 from .replicons import locus_span, read_replicons
-from .tables import identifier, integer, read_table, write_table
+from .tables import identifier, integer, open_table, read_table, write_table
 
 LOCUS_COLUMNS = ("species_id", "assembly_id", "gene_id", "seqid", "start", "end", "strand")
 REPLICON_COLUMNS = ("topology", "length", "intervals")
@@ -46,55 +46,56 @@ def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
     seen: set[tuple[str, str]] = set()
     assemblies: dict[str, str] = {}
     replicons: dict[tuple[str, str, str], tuple[str, int]] = {}
-    extended = None
-    for row in read_table(path, LOCUS_COLUMNS):
-        if extended is None:
-            extended = any(k in row for k in REPLICON_COLUMNS)
-            if extended and not all(k in row for k in REPLICON_COLUMNS):
-                raise ValueError(f"{path}: incomplete replicon columns")
-        topology = row.get("topology", "linear")
-        length = None
-        if extended:
-            if topology not in {
-                "linear",
-                "circular",
-            }:
-                raise ValueError(f"{path}: invalid replicon columns")
-            length = integer(row["length"], "length", minimum=1)
-            pieces = [part.split("-") for part in row["intervals"].split(",")]
-            if any(len(piece) != 2 for piece in pieces):
-                raise ValueError(f"{path}: invalid locus intervals")
-            parts = {
-                (integer(a, "start", minimum=1), integer(b, "end", minimum=1)) for a, b in pieces
-            }
-            if any(b > length for _, b in parts):
-                raise ValueError(f"{path}: interval outside replicon")
-            start, end, intervals = locus_span(parts, length, topology, row["strand"])
-            if (str(start), str(end), intervals) != (row["start"], row["end"], row["intervals"]):
-                raise ValueError(f"{path}: inconsistent locus span or interval order")
-            contig = row["species_id"], row["assembly_id"], row["seqid"]
-            if replicons.setdefault(contig, (topology, length)) != (topology, length):
-                raise ValueError(f"{path}: inconsistent replicon metadata for {contig}")
-        locus = Locus(
-            identifier(row["species_id"], "species_id"),
-            identifier(row["assembly_id"], "assembly_id"),
-            identifier(row["gene_id"], "gene_id"),
-            identifier(row["seqid"], "seqid"),
-            integer(row["start"], "start", minimum=1),
-            integer(row["end"], "end", minimum=1),
-            row["strand"],
-            length if topology == "circular" else None,
-        )
-        if locus.start > locus.end or locus.strand not in {"+", "-", ".", "?"}:
-            raise ValueError(f"{path}: invalid coordinates or strand for {locus.gene_id!r}")
-        key = locus.species_id, locus.gene_id
-        if key in seen:
-            raise ValueError(f"{path}: duplicate locus {key}")
-        if assemblies.setdefault(locus.species_id, locus.assembly_id) != locus.assembly_id:
-            raise ValueError(f"{path}: multiple assemblies for species {locus.species_id!r}")
-        seen.add(key)
-        if species is None or locus.species_id in species:
-            loci.append(locus)
+    with open_table(path, LOCUS_COLUMNS) as (header, rows):
+        extended = bool(set(REPLICON_COLUMNS).intersection(header))
+        if extended and not set(REPLICON_COLUMNS).issubset(header):
+            raise ValueError(f"{path}: incomplete replicon columns")
+        for row in rows:
+            topology = row.get("topology", "linear")
+            length = None
+            if extended:
+                if topology not in {"linear", "circular"}:
+                    raise ValueError(f"{path}: invalid replicon columns")
+                length = integer(row["length"], "length", minimum=1)
+                pieces = [part.split("-") for part in row["intervals"].split(",")]
+                if any(len(piece) != 2 for piece in pieces):
+                    raise ValueError(f"{path}: invalid locus intervals")
+                parts = {
+                    (integer(a, "start", minimum=1), integer(b, "end", minimum=1))
+                    for a, b in pieces
+                }
+                if any(b > length for _, b in parts):
+                    raise ValueError(f"{path}: interval outside replicon")
+                start, end, intervals = locus_span(parts, length, topology, row["strand"])
+                if (str(start), str(end), intervals) != (
+                    row["start"],
+                    row["end"],
+                    row["intervals"],
+                ):
+                    raise ValueError(f"{path}: inconsistent locus span or interval order")
+                contig = row["species_id"], row["assembly_id"], row["seqid"]
+                if replicons.setdefault(contig, (topology, length)) != (topology, length):
+                    raise ValueError(f"{path}: inconsistent replicon metadata for {contig}")
+            locus = Locus(
+                identifier(row["species_id"], "species_id"),
+                identifier(row["assembly_id"], "assembly_id"),
+                identifier(row["gene_id"], "gene_id"),
+                identifier(row["seqid"], "seqid"),
+                integer(row["start"], "start", minimum=1),
+                integer(row["end"], "end", minimum=1),
+                row["strand"],
+                length if topology == "circular" else None,
+            )
+            if locus.start > locus.end or locus.strand not in {"+", "-", ".", "?"}:
+                raise ValueError(f"{path}: invalid coordinates or strand for {locus.gene_id!r}")
+            key = locus.species_id, locus.gene_id
+            if key in seen:
+                raise ValueError(f"{path}: duplicate locus {key}")
+            if assemblies.setdefault(locus.species_id, locus.assembly_id) != locus.assembly_id:
+                raise ValueError(f"{path}: multiple assemblies for species {locus.species_id!r}")
+            seen.add(key)
+            if species is None or locus.species_id in species:
+                loci.append(locus)
     return loci
 
 

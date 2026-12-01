@@ -34,6 +34,7 @@ the standard `scripts/check.py` check is still required before push.
 | Change | Focused tests | Additional verification |
 | --- | --- | --- |
 | CLI options, README, docs, examples | `tests/test_cli.py tests/test_documentation.py` | Real comparison examples require the integration tier below. |
+| Neighborhood extraction, groups, protein mapping or legacy tables | `tests/test_locuskit.py tests/test_replicons.py` | Check single and batch output, orientation and circular boundaries. |
 | BED/FASTA/GFF/synteny parsing or isoform selection | `tests/test_io.py tests/test_analysis.py tests/test_preflight.py` | Include malformed, ambiguous, and duplicate input cases. |
 | Retention, windows, sequence selection, denominator or streaming | `tests/test_profiles.py tests/test_analysis.py` | Check known numerical results, not just successful output. |
 | Output safety, locks, snapshots, provenance | `tests/test_run.py tests/test_safety.py tests/test_provenance.py` | Filesystem behavior also runs on Linux and macOS in CI. |
@@ -63,8 +64,9 @@ Verification tiers:
 
 For a minimal execution check, run
 `uv run --no-sync python -m pytest -q -rs tests/test_documentation.py`.
-It checks local links and CLI syntax and executes the minimal calculate and
-annotation-validation tutorials in temporary directories. Success means pytest
+It checks local links and both CLIs' syntax and executes the neighborhood
+quick start, minimal calculate and annotation-validation tutorials in temporary
+directories. Success means pytest
 exits zero with those execution tests passing, including the documented
 retention values and annotation counts. It does not run every shell fence,
 fetch remote links, or exercise real comparison/plot examples.
@@ -114,7 +116,8 @@ the metadata test checks consistency rather than a fixed version string.
 
 For a version change or release preparation:
 
-1. Set the intended version in `pyproject.toml` and `CITATION.cff`. Development
+1. Set the intended version in `pyproject.toml`, `CITATION.cff` and the
+   version and dependency entries in `compat/kffractbias/pyproject.toml`. Development
    snapshots use a `.devN` suffix. For a release, move the relevant Unreleased
    changes into a dated version section and update the README release-status
    text. Historical untagged milestones must remain labeled as such.
@@ -131,9 +134,8 @@ For a version change or release preparation:
    `uv run --no-sync python scripts/check.py --full --integration`. This checks
    version consistency, builds the selected version, and tests its distributions.
    Run both [worked examples](docs/README.md) when changing user-facing behavior.
-4. Before publishing, confirm the LOCUSKIT repository URL, add the confirmed
-   project links to package metadata, and enable private vulnerability reporting
-   in the destination repository. Check how the README renders on each
+4. Before publishing, enable private vulnerability reporting in the destination
+   repository. Check how the README renders on each
    publication site, including images and documentation links.
 
 The maintained user documentation lives in [docs](docs/README.md). Update it,

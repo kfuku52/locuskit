@@ -7,7 +7,7 @@ from kffractbias.jcvi import run_pairwise_synteny, run_self_synteny
 
 @pytest.fixture(autouse=True)
 def no_external_tools(monkeypatch):
-    monkeypatch.setattr("kffractbias.jcvi.preflight_tools", lambda _aligner: None)
+    monkeypatch.setattr("kffractbias.jcvi.preflight_tools", lambda _aligner, **kwargs: None)
 
 
 def write(path: Path, text: str) -> Path:

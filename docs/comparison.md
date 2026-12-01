@@ -11,13 +11,39 @@ The TSV manifest has `analysis_id`, `species`, `expected_copies`, `target_bed`, 
 
 A mapping TSV has `gene_id`, `group_id`, `copy`, `segment_id`. Each local group must contain every expected copy label. Assignment must be independent of the measured retention outcome. Unassigned query genes are excluded and counted in the audit. Query sequences and contiguous assignment segments remain separate; no physical joining or genome-wide copy phasing is inferred.
 
+Within each group and copy, distinct sequence and segment pairs must have
+unique combined `sequence:segment` labels. Rename ambiguous segment IDs before running the report.
+
 Within each native JCVI block and assignment segment, at least 10 distinct reference anchors define a callable interior, trimmed by five reference-gene ranks at each end. A reference locus is callable only if exactly one local group has evidence for every expected copy. Missing or ambiguous groups remain unknown. Absence of an anchor inside a callable interior is zero detection. Fragment hits are combined by logical OR per local copy before summing.
+
+In masked locus tables (shared schema 1 and pairwise schema 2), read
+`callable` before interpreting `retained_copies`. A row with `callable=0`
+stores a zero placeholder, even if one copy has a hit. A row with `callable=1`
+and `retained_copies=0` means the locus was assessed and no copy was detected.
+For example, to list assessed loci with zero detected copies per analysis:
+
+```python
+import csv
+
+with open("report/comparison.loci.tsv", encoding="utf-8", newline="") as stream:
+    for row in csv.DictReader(stream, delimiter="\t"):
+        if row["callable"] == "1" and row["retained_copies"] == "0":
+            print(row["analysis_id"], row["target_gene"])
+```
+
+For comparisons restricted to jointly callable loci in a shared report,
+filter on `common_callable=1`. In masked reports the `syntenic` denominator
+requires a positive retained-copy count in each participating analysis.
+Both the placeholder zero and an assessed zero are excluded.
 
 All species share one callable mask. Complete windows never cross reference sequences. `all` uses every reference gene in window construction; `syntenic` selects genes detected in every analysis before ranking. `callable` selects the common callable loci before constructing windows, regardless of their detected copy count. Thus every callable-based 100-gene window has exactly 100 shared opportunities, but can span more than 100 original reference ranks. Start/end ranks always retain the original reference coordinates. These plots describe the callable subset, not the whole reference genome. The default `all` requires all window loci to be jointly callable. `--minimum-callable-fraction` explicitly permits partial coverage, with only shared callable genes in the denominator. Report this threshold and the coverage distribution when using partial windows. Unknown loci never become zeros.
 
 Outputs are `<prefix>.loci.tsv`, `.report_windows.tsv`, `.report.json`, `.normalised.{pdf,png,svg}`, `.raw.{pdf,png,svg}`, and `.profiles_all.pdf`. Tables include explicit status, shared callable counts, copy values and segment IDs. JSON records source/input/output hashes, settings and coverage audits. `--no-plot` skips figures. Publication uses per-prefix locking, input snapshots and rollback.
 
 When no reference sequence contains enough eligible genes for a complete window, the locus table and summary are still published. The window table contains its header and zero rows, and figures explicitly show "Not estimable". This does not relax callability or window size.
+
+With an explicit `--target-seqids` selection, the default figure includes those
+sequences even when they have no complete windows.
 
 The black trace shows total detected copies divided by expected depth in normalised figures. Coloured traces show individual local-copy detection without dividing by depth. Raw figures retain the summed percentage, which can exceed 100. Boxplots describe overlapping windows and do not constitute independent statistical observations. All plots use common vertical limits across species. Profile x axes use the full reference chromosome ranks for every species; `k` in a tick label denotes 1000 genes. Copy traces break at native segment or assignment changes.
 

@@ -8,7 +8,7 @@ from operator import attrgetter
 from pathlib import Path
 
 from .loci import Locus
-from .tables import evalue, identifier, integer, read_table, write_table
+from .tables import evalue, identifier, integer, open_table, write_table
 
 COLUMNS = (
     "schema_version",
@@ -210,6 +210,10 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
         raise ValueError("Context focal IDs/species differ from the gene-to-species mapping")
     for gene, focal in by_focal.items():
         linked = neighbors.get(gene, {})
+        if focal.status == "annotation_missing" and focal.species_id in coordinates:
+            raise ValueError(f"{gene}: species marked annotation_missing has annotated loci")
+        if focal.status == "locus_missing" and gene in coordinates.get(focal.species_id, {}):
+            raise ValueError(f"{gene}: locus marked missing has coordinates elsewhere in the table")
         ids = {row.neighbor_id for row in linked.values()}
         if len(ids) != len(linked):
             raise ValueError(f"{gene}: the same neighbor appears at multiple offsets")
@@ -217,11 +221,15 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
             if row.species_id != focal.species_id:
                 raise ValueError(f"{gene}: neighbor species differs from focal")
         if focal.status == "legacy_unknown":
-            if any(has_locus(row) for row in linked.values()):
+            if focal.window is not None:
+                raise ValueError(f"{gene}: legacy focal cannot specify a window")
+            if any(row.start is not None for row in linked.values()):
                 raise ValueError(f"{gene}: imported legacy neighbors cannot have coordinates")
         elif focal.status == "observed":
             up, down = focal.observed_upstream, focal.observed_downstream
             assert up is not None and down is not None
+            if focal.circular_length is not None and down - up not in (0, 1):
+                raise ValueError(f"{gene}: inconsistent coverage on a circular replicon")
             if len(linked) != up + down or any(not -up <= offset <= down for offset in linked):
                 raise ValueError(f"{gene}: offsets do not match the stated observed coverage")
             previous: tuple[int, int, str] | None = None
@@ -301,14 +309,18 @@ def parse_row(row: dict[str, str], path: Path, identifiers: dict[str, str]) -> C
 
 
 def read_context(path: Path, focals: dict[str, str] | None = None) -> list[ContextRow]:
+    return read_versioned_context(path, focals)[1]
+
+
+def read_versioned_context(
+    path: Path, focals: dict[str, str] | None = None
+) -> tuple[int, list[ContextRow]]:
     identifiers: dict[str, str] = {}
-    rows = [
-        parse_row(row, path, identifiers)
-        for row in read_table(path, COLUMNS, exact=True, alternate=CIRCULAR_COLUMNS)
-    ]
+    with open_table(path, COLUMNS, exact=True, alternate=CIRCULAR_COLUMNS) as (header, records):
+        rows = [parse_row(row, path, identifiers) for row in records]
     identifiers.clear()
     validate_context(rows, focals)
-    return rows
+    return (2 if header == CIRCULAR_COLUMNS else 1), rows
 
 
 def write_context(path: Path, rows: list[ContextRow], inputs: list[Path]) -> None:
