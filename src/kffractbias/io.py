@@ -168,7 +168,9 @@ def validate_gene_identifier(value: str, format_name: str, location: str) -> Non
 def validate_disjoint_identifiers(
     target_ids: Iterable[str], query_ids: Iterable[str], label: str
 ) -> None:
-    overlapping = set(target_ids).intersection(query_ids)
+    if not isinstance(target_ids, set):
+        target_ids = set(target_ids)
+    overlapping = target_ids.intersection(query_ids)
     if overlapping:
         examples = ", ".join(sorted(overlapping, key=natural_key)[:10])
         raise ValueError(

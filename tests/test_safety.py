@@ -126,6 +126,23 @@ def test_pairwise_analysis_rejects_overlapping_gene_identifiers(tmp_path: Path) 
         )
 
 
+def test_pairwise_overlap_on_excluded_sequences_is_still_rejected(tmp_path: Path) -> None:
+    target = write(tmp_path / "target.bed", "chr1\t0\t10\tt1\nskip\t0\t10\tshared\n")
+    query = write(tmp_path / "query.bed", "chrA\t0\t10\tq1\nskip\t0\t10\tshared\n")
+    anchors = write(tmp_path / "pairs.anchors", "t1\tq1\n")
+    config = AnalysisConfig(
+        anchors,
+        "jcvi",
+        target,
+        query,
+        tmp_path / "out",
+        exclude_seqid_regex="skip",
+        make_plot=False,
+    )
+    with pytest.raises(ValueError, match="must be disjoint.*shared"):
+        calculate_fractionation_bias(config)
+
+
 def test_summary_records_hashes_runtime_and_parser_counts(tmp_path: Path) -> None:
     target, query, anchors = inputs(tmp_path)
     anchors.write_text("t1\tq1\t10\nt1\tq1\t10\n", encoding="utf-8")

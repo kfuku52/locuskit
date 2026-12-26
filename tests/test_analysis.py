@@ -116,6 +116,49 @@ def test_exact_sequence_filtering(tmp_path):
     assert {row["query_seqid"] for row in result.window_rows} == {"chrA"}
 
 
+def test_filtered_pairs_count_unique_matches_and_keep_explicit_unmatched_sequences(tmp_path):
+    target = write(tmp_path / "target.bed", "t1\t0\t3\ta\nt2\t0\t3\tb\nt3\t0\t3\tc\n")
+    query = write(tmp_path / "query.bed", "q1\t0\t3\tx\nq2\t0\t3\ty\nq10\t0\t3\tz\n")
+    anchors = write(tmp_path / "pairs.anchors", "y\ta\na\ty\nb\tx\nc\tz\nz\tc\n")
+    config = AnalysisConfig(
+        anchors,
+        "jcvi",
+        target,
+        query,
+        tmp_path / "out",
+        target_seqids=("t1,t2",),
+        query_seqids=("q10,q2",),
+        denominator="syntenic",
+        window_size=1,
+        make_plot=False,
+    )
+    result = calculate_fractionation_bias(config)
+    summary = json.loads(result.summary_path.read_text())
+    assert summary["parameters"]["target_seqids"] == ["t1", "t2"]
+    assert summary["parameters"]["query_seqids"] == ["q2", "q10"]
+    assert summary["counts"] == {
+        "input_target_gene_count": 3,
+        "input_query_gene_count": 3,
+        "target_gene_count": 2,
+        "query_gene_count": 2,
+        "analyzed_target_gene_count": 1,
+        "analyzed_query_sequence_count": 2,
+        "input_synteny_record_count": 5,
+        "duplicate_synteny_pair_count": 2,
+        "sequence_filtered_synteny_pair_count": 2,
+        "synteny_pair_count": 1,
+        "gene_table_row_count": 2,
+        "window_table_row_count": 2,
+    }
+    assert [(row["query_seqid"], row["query_genes"]) for row in result.gene_rows] == [
+        ("q2", "y"),
+        ("q10", ""),
+    ]
+    assert [row["retained_count"] for row in result.window_rows] == [1, 0]
+    with pytest.raises(ValueError, match="No synteny pairs remained"):
+        calculate_fractionation_bias(replace(config, query_seqids=("q10",)))
+
+
 @pytest.mark.parametrize("axis", ["target", "query"])
 def test_explicit_empty_sequence_selection(tmp_path, axis):
     target, query, anchors = make_inputs(tmp_path)
@@ -173,6 +216,39 @@ def test_self_synteny_removes_identity_and_mirrors_then_maps_both_directions(tmp
     assert summary["counts"]["removed_identity_pair_count"] == 1
     assert summary["counts"]["removed_mirrored_pair_count"] == 1
     assert summary["counts"]["interchromosomal_pair_count"] == 2
+
+
+def test_self_pairs_are_filtered_before_counting_identities_and_mirrors(tmp_path):
+    shared = "chr1\t0\t3\ta\nchr1\t5\t8\tb\nchr2\t0\t3\tc\n"
+    target = write(tmp_path / "target.bed", shared + "skip\t0\t3\td\n")
+    query = write(tmp_path / "query.bed", shared + "skip\t1\t3\td\n")
+    anchors = write(tmp_path / "pairs.anchors", "b\ta\nb\ta\na\tb\nc\tb\nc\tc\nd\td\nd\ta\na\td\n")
+    config = AnalysisConfig(
+        anchors,
+        "auto",
+        target,
+        query,
+        tmp_path / "out",
+        analysis_mode="self_synteny_retention",
+        exclude_seqid_regex="skip",
+        make_plot=False,
+    )
+    result = calculate_fractionation_bias(config)
+    counts = json.loads(result.summary_path.read_text())["counts"]
+    assert counts["input_synteny_record_count"] == 8
+    assert counts["duplicate_synteny_pair_count"] == 1
+    assert counts["sequence_filtered_synteny_pair_count"] == 3
+    assert counts["input_synteny_pair_count"] == 4
+    assert counts["removed_identity_pair_count"] == 1
+    assert counts["removed_mirrored_pair_count"] == 1
+    assert counts["synteny_pair_count"] == 2
+    assert counts["intrachromosomal_pair_count"] == counts["interchromosomal_pair_count"] == 1
+    assert counts["directed_synteny_pair_count"] == 4
+    assert [
+        (row["target_gene"], row["query_genes"]) for row in result.gene_rows if row["retained"]
+    ] == [("a", "b"), ("b", "a"), ("b", "c"), ("c", "b")]
+    with pytest.raises(ValueError, match="No non-identity self-synteny pairs"):
+        calculate_fractionation_bias(replace(config, exclude_seqid_regex="chr1|skip"))
 
 
 def test_self_synteny_requires_identical_bed_coordinates(tmp_path):

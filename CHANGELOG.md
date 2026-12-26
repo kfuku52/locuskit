@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reduce peak memory when FractBias prepares retention profiles from large BED
+  and synteny tables. The Python API also releases temporary indexes and pairs
+  before collecting result rows.
 - Prevent FractBias from waiting for a writer if a FIFO replaces an input
   or its snapshot before verification. The run reports an input change and
   leaves previous results intact.

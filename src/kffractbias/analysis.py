@@ -104,6 +104,8 @@ def _filter_genes(
     exclude_seqid_regex: str,
     label: str,
 ) -> tuple[Gene, ...]:
+    if genes and not requested_seqids and not exclude_seqid_regex:
+        return genes
     requested = set(_parse_seqids(requested_seqids, label))
     available = {gene.seqid for gene in genes}
     missing = requested - available
@@ -172,72 +174,54 @@ def _runtime_metadata() -> dict[str, Any]:
 
 def _validate_pairwise_identifiers(
     analysis_mode: str,
-    target_by_id: dict[str, Gene],
-    query_by_id: dict[str, Gene],
+    target_ids: Iterable[str],
+    query_ids: Iterable[str],
 ) -> None:
     if analysis_mode != "pairwise_fractionation_bias":
         return
-    validate_disjoint_identifiers(target_by_id, query_by_id, "BED gene")
+    validate_disjoint_identifiers(target_ids, query_ids, "BED gene")
 
 
-def _select_filtered_pairs(
-    parsed_pairs: tuple[tuple[str, str], ...],
-    target_by_id: dict[str, Gene],
-    query_by_id: dict[str, Gene],
-) -> tuple[tuple[str, str], ...]:
-    selected = tuple(
-        (target_id, query_id)
-        for target_id, query_id in parsed_pairs
-        if target_id in target_by_id and query_id in query_by_id
-    )
-    if not selected:
-        raise ValueError("No synteny pairs remained after target/query sequence filtering")
-    return selected
+def _build_mappings(
+    pairs: tuple[tuple[str, str], ...],
+    query_seqid_by_id: dict[str, str],
+    *,
+    self_synteny: bool,
+) -> tuple[dict[str, dict[str, set[str]]], dict[str, int]]:
+    mappings: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    identities = mirrors = intrachromosomal = 0
+    for target_id, query_id in pairs:
+        if self_synteny and target_id == query_id:
+            identities += 1
+            continue
+        query_seqid = query_seqid_by_id[query_id]
+        matches = mappings[target_id][query_seqid]
+        if self_synteny:
+            # The parser removed exact duplicates. A match already inserted here
+            # can only be the reverse of an earlier pair.
+            if query_id in matches:
+                mirrors += 1
+                continue
+            target_seqid = query_seqid_by_id[target_id]
+            mappings[query_id][target_seqid].add(target_id)
+            if target_seqid == query_seqid:
+                intrachromosomal += 1
+        matches.add(query_id)
 
-
-def _prepare_directed_pairs(
-    analysis_mode: str,
-    input_pairs: tuple[tuple[str, str], ...],
-    target_by_id: dict[str, Gene],
-    query_by_id: dict[str, Gene],
-) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...], dict[str, int]]:
-    if analysis_mode != "self_synteny_retention":
-        return input_pairs, input_pairs, {}
-
-    if target_by_id != query_by_id:
-        raise ValueError(
-            "Self-synteny retention requires identical target and query BED gene sets and coordinates"
-        )
-    identity_pair_count = sum(target_id == query_id for target_id, query_id in input_pairs)
-    canonical_pairs = {
-        (target_id, query_id) if target_id < query_id else (query_id, target_id)
-        for target_id, query_id in input_pairs
-        if target_id != query_id
-    }
-    if not canonical_pairs:
+    if not self_synteny:
+        return mappings, {"synteny_pair_count": len(pairs)}
+    retained = len(pairs) - identities - mirrors
+    if not retained:
         raise ValueError("No non-identity self-synteny pairs remained after filtering")
-    nonidentity_pair_count = len(input_pairs) - identity_pair_count
-    pairs = tuple(sorted(canonical_pairs))
-    directed_pairs = tuple(
-        sorted(
-            (source, destination)
-            for left, right in pairs
-            for source, destination in ((left, right), (right, left))
-        )
-    )
-    pair_counts = {
-        "input_synteny_pair_count": len(input_pairs),
-        "removed_identity_pair_count": identity_pair_count,
-        "removed_mirrored_pair_count": nonidentity_pair_count - len(canonical_pairs),
-        "directed_synteny_pair_count": len(directed_pairs),
-        "intrachromosomal_pair_count": sum(
-            target_by_id[left].seqid == target_by_id[right].seqid for left, right in pairs
-        ),
-        "interchromosomal_pair_count": sum(
-            target_by_id[left].seqid != target_by_id[right].seqid for left, right in pairs
-        ),
+    return mappings, {
+        "input_synteny_pair_count": len(pairs),
+        "removed_identity_pair_count": identities,
+        "removed_mirrored_pair_count": mirrors,
+        "synteny_pair_count": retained,
+        "directed_synteny_pair_count": 2 * retained,
+        "intrachromosomal_pair_count": intrachromosomal,
+        "interchromosomal_pair_count": retained - intrachromosomal,
     }
-    return pairs, directed_pairs, pair_counts
 
 
 def preflight_analysis(
@@ -289,6 +273,113 @@ def calculate_fractionation_bias(
     return _calculate(config, run, inputs, outputs)
 
 
+def _prepare_profile(
+    config: AnalysisConfig, inputs: dict[str, Path]
+) -> tuple[RetentionProfile, dict[str, Any], dict[str, int]]:
+    self_synteny = config.analysis_mode == "self_synteny_retention"
+    all_target_genes = read_bed(inputs["target_bed"])
+    all_query_genes = (
+        all_target_genes
+        if inputs["query_bed"] == inputs["target_bed"]
+        else read_bed(inputs["query_bed"])
+    )
+    target_genes = _filter_genes(
+        all_target_genes, config.target_seqids, config.exclude_seqid_regex, "target"
+    )
+    query_genes = _filter_genes(
+        all_query_genes, config.query_seqids, config.exclude_seqid_regex, "query"
+    )
+
+    # Even excluded genes participate in validation and pair orientation.
+    target_ids = {gene.gene_id for gene in all_target_genes}
+    query_ids = (
+        target_ids
+        if all_query_genes is all_target_genes
+        else {gene.gene_id for gene in all_query_genes}
+    )
+    del all_target_genes, all_query_genes
+    _validate_pairwise_identifiers(config.analysis_mode, target_ids, query_ids)
+    resolved_synteny_format = (
+        detect_synteny_format(inputs["synteny"])
+        if config.synteny_format == "auto"
+        else config.synteny_format
+    )
+    parsed = parse_synteny_pairs(
+        inputs["synteny"],
+        resolved_synteny_format,
+        target_ids,
+        query_ids,
+        allow_ambiguous_orientation=self_synteny,
+    )
+
+    # BED identifiers are unique. Only a smaller selection can discard pairs.
+    input_target_count, input_query_count = len(target_ids), len(query_ids)
+    del query_ids
+    pairs = parsed.pairs
+    query_seqid_by_id = {gene.gene_id: gene.seqid for gene in query_genes}
+    target_filtered = len(target_genes) < input_target_count
+    if target_filtered:
+        target_ids = {gene.gene_id for gene in target_genes}
+    if target_filtered or len(query_genes) < input_query_count:
+        pairs = tuple(
+            pair for pair in pairs if pair[0] in target_ids and pair[1] in query_seqid_by_id
+        )
+        if not pairs:
+            raise ValueError("No synteny pairs remained after target/query sequence filtering")
+    # read_bed sorts by sequence, coordinates and ID. Selection preserves that order.
+    if self_synteny and target_genes != query_genes:
+        raise ValueError(
+            "Self-synteny retention requires identical target and query BED gene sets and coordinates"
+        )
+    counts = {
+        "input_target_gene_count": input_target_count,
+        "input_query_gene_count": input_query_count,
+        "target_gene_count": len(target_genes),
+        "query_gene_count": len(query_genes),
+        "input_synteny_record_count": parsed.record_count,
+        "duplicate_synteny_pair_count": parsed.duplicate_pair_count,
+        "sequence_filtered_synteny_pair_count": len(parsed.pairs) - len(pairs),
+    }
+    del target_ids, query_genes, parsed
+
+    mappings, pair_counts = _build_mappings(pairs, query_seqid_by_id, self_synteny=self_synteny)
+    counts.update(pair_counts)
+    query_seqids = (
+        set(query_seqid_by_id.values())
+        if config.include_unmatched_query_seqids or config.query_seqids
+        else {seqid for matches in mappings.values() for seqid in matches}
+    )
+    del pairs, query_seqid_by_id
+
+    target_by_seqid: dict[str, list[Gene]] = defaultdict(list)
+    for gene in target_genes:
+        if config.denominator == "syntenic" and not mappings.get(gene.gene_id):
+            continue
+        target_by_seqid[gene.seqid].append(gene)
+    profile = RetentionProfile(
+        target_by_seqid,
+        sorted(query_seqids, key=natural_key),
+        mappings,
+        config.window_size,
+        config.step_size,
+    )
+    counts["analyzed_target_gene_count"] = sum(map(len, target_by_seqid.values()))
+    counts["analyzed_query_sequence_count"] = len(profile.query_seqids)
+    parameters = {
+        "window_size": config.window_size,
+        "step_size": config.step_size,
+        "denominator": config.denominator,
+        "synteny_format": resolved_synteny_format,
+        "requested_synteny_format": config.synteny_format,
+        "target_seqids": sorted({gene.seqid for gene in target_genes}, key=natural_key),
+        "query_seqids": profile.query_seqids,
+        "exclude_seqid_regex": config.exclude_seqid_regex,
+        "include_unmatched_query_seqids": config.include_unmatched_query_seqids,
+        "max_output_rows": config.max_output_rows,
+    }
+    return profile, parameters, counts
+
+
 def _calculate(
     config: AnalysisConfig, run: RunContext, inputs: dict[str, Path], outputs: dict[str, Path]
 ) -> AnalysisResult:
@@ -299,73 +390,7 @@ def _calculate(
             "Within-genome self-synteny retention conditional on extant annotated genes; not an outgroup-based fractionation-bias estimate.",
         )
     with run.stage("parse_and_prepare_profile"):
-        all_target_genes = read_bed(inputs["target_bed"])
-        all_query_genes = read_bed(inputs["query_bed"])
-        target_genes = _filter_genes(
-            all_target_genes,
-            config.target_seqids,
-            config.exclude_seqid_regex,
-            "target",
-        )
-        query_genes = _filter_genes(
-            all_query_genes,
-            config.query_seqids,
-            config.exclude_seqid_regex,
-            "query",
-        )
-        all_target_by_id = {gene.gene_id: gene for gene in all_target_genes}
-        all_query_by_id = {gene.gene_id: gene for gene in all_query_genes}
-        target_by_id = {gene.gene_id: gene for gene in target_genes}
-        query_by_id = {gene.gene_id: gene for gene in query_genes}
-        _validate_pairwise_identifiers(config.analysis_mode, all_target_by_id, all_query_by_id)
-
-        resolved_synteny_format = (
-            detect_synteny_format(inputs["synteny"])
-            if config.synteny_format == "auto"
-            else config.synteny_format
-        )
-        parsed_synteny = parse_synteny_pairs(
-            inputs["synteny"],
-            resolved_synteny_format,
-            set(all_target_by_id),
-            set(all_query_by_id),
-            allow_ambiguous_orientation=config.analysis_mode == "self_synteny_retention",
-        )
-        input_pairs = _select_filtered_pairs(
-            parsed_synteny.pairs,
-            target_by_id,
-            query_by_id,
-        )
-        pairs, directed_pairs, pair_counts = _prepare_directed_pairs(
-            config.analysis_mode,
-            input_pairs,
-            target_by_id,
-            query_by_id,
-        )
-
-        mappings: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-        for target_id, query_id in directed_pairs:
-            mappings[target_id][query_by_id[query_id].seqid].add(query_id)
-
-        represented_query_seqids = {query_by_id[query_id].seqid for _, query_id in directed_pairs}
-        include_all_query_seqids = config.include_unmatched_query_seqids or bool(
-            config.query_seqids
-        )
-        query_seqids = (
-            {gene.seqid for gene in query_genes}
-            if include_all_query_seqids
-            else represented_query_seqids
-        )
-        ordered_query_seqids = sorted(query_seqids, key=natural_key)
-        target_by_seqid: dict[str, list[Gene]] = defaultdict(list)
-        for gene in target_genes:
-            if config.denominator == "syntenic" and not mappings.get(gene.gene_id):
-                continue
-            target_by_seqid[gene.seqid].append(gene)
-
-        profile = RetentionProfile(
-            target_by_seqid, ordered_query_seqids, mappings, config.window_size, config.step_size
-        )
+        profile, parameters, counts = _prepare_profile(config, inputs)
     gene_count, window_count = profile.row_counts()
     print(
         f"kffractbias: dense output: {gene_count:,} gene rows, {window_count:,} window rows",
@@ -408,6 +433,7 @@ def _calculate(
             )
         pdf_path = outputs["plot_pdf"]
         png_path = outputs["plot_png"]
+    del profile
     output_hashes = {
         "genes": sha256_file(staged_genes),
         "windows": sha256_file(staged_windows),
@@ -422,32 +448,11 @@ def _calculate(
         "target_name": config.target_name,
         "query_name": config.query_name,
         "runtime": _runtime_metadata(),
-        "parameters": {
-            "window_size": config.window_size,
-            "step_size": config.step_size,
-            "denominator": config.denominator,
-            "synteny_format": resolved_synteny_format,
-            "requested_synteny_format": config.synteny_format,
-            "target_seqids": sorted({gene.seqid for gene in target_genes}, key=natural_key),
-            "query_seqids": ordered_query_seqids,
-            "exclude_seqid_regex": config.exclude_seqid_regex,
-            "include_unmatched_query_seqids": config.include_unmatched_query_seqids,
-            "max_output_rows": config.max_output_rows,
-        },
+        "parameters": parameters,
         "counts": {
-            "input_target_gene_count": len(all_target_genes),
-            "input_query_gene_count": len(all_query_genes),
-            "target_gene_count": len(target_genes),
-            "analyzed_target_gene_count": sum(map(len, target_by_seqid.values())),
-            "query_gene_count": len(query_genes),
-            "analyzed_query_sequence_count": len(ordered_query_seqids),
-            "input_synteny_record_count": parsed_synteny.record_count,
-            "duplicate_synteny_pair_count": parsed_synteny.duplicate_pair_count,
-            "sequence_filtered_synteny_pair_count": len(parsed_synteny.pairs) - len(input_pairs),
-            "synteny_pair_count": len(pairs),
+            **counts,
             "gene_table_row_count": gene_count,
             "window_table_row_count": window_count,
-            **pair_counts,
         },
         "inputs": run.inputs,
         "outputs": {
