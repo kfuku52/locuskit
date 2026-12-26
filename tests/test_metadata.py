@@ -1,10 +1,13 @@
 import re
 import tomllib
+from importlib.metadata import distribution
 from pathlib import Path
 
-from kffractbias import __version__
+import kffractbias
+import locuskit
 
 ROOT = Path(__file__).resolve().parents[1]
+PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 
 
 def _declared_version(path: Path) -> str:
@@ -16,25 +19,30 @@ def _declared_version(path: Path) -> str:
 
 
 def test_version_metadata_stays_synchronized() -> None:
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    expected = project["version"]
+    expected = PROJECT["version"]
     assert _declared_version(ROOT / "CITATION.cff") == expected
-    assert __version__ == expected
+    assert locuskit.__version__ == kffractbias.__version__ == expected
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     (locked_project,) = (
         package
         for package in lock["package"]
-        if package["name"] == project["name"] and package["source"] == {"editable": "."}
+        if package["name"] == PROJECT["name"] and package["source"] == {"editable": "."}
     )
     assert locked_project["version"] == expected
 
 
+def test_locuskit_provides_both_console_scripts() -> None:
+    scripts = distribution("locuskit").entry_points.select(group="console_scripts")
+    installed = {entry.name: entry.value for entry in scripts}
+    for name in ("locuskit", "kffractbias"):
+        assert installed[name] == PROJECT["scripts"][name] == f"{name}.cli:main"
+
+
 def test_compatibility_metadata_tracks_locuskit() -> None:
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     shim = tomllib.loads((ROOT / "compat/kffractbias/pyproject.toml").read_text())["project"]
-    version = project["version"]
+    version = PROJECT["version"]
     assert shim["version"] == version
     assert shim["dependencies"] == [f"locuskit=={version}"]
     for extra, requirements in shim["optional-dependencies"].items():
-        assert extra in project["optional-dependencies"]
+        assert extra in PROJECT["optional-dependencies"]
         assert requirements == [f"locuskit[{extra}]=={version}"]

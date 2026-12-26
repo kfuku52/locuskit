@@ -51,9 +51,19 @@ Verification tiers:
   To see skip reasons, use `uv run --no-sync python -m pytest -q -rs`.
 - **Distributions:** `uv run --no-sync python scripts/check.py --full` adds
   coverage (80% threshold), wheel/sdist builds, and isolated installation/tests.
-  It writes `.coverage` and `dist/`; isolated environments use temporary
-  directories. Build/setup can access package indexes unless the caches and
-  offline configuration suffice. This is not a real-data analysis.
+  Before installing the optional metadata shim, the dependency-free wheel must
+  run the [neighborhood quick start](README.md#try-a-gene-neighborhood) and the
+  [minimal calculation](examples/minimal/README.md) through its installed
+  commands. The check verifies strand orientation, group assignments and
+  validation counts. It checks versions, counts and retention values for
+  both `locuskit fractbias` and `kffractbias`. After installing the shim, it
+  repeats the calculation with `python -m kffractbias`. All three runs must
+  produce byte-identical gene and window TSVs. It checks the sdist's example files
+  (including the [plots tutorial](examples/plots/README.md)) and runs pytest
+  from the extracted sdist with the test and plot extras.
+  The command writes `.coverage` and `dist/`. Isolated environments and example
+  outputs use temporary directories. Build/setup can access package indexes
+  unless the caches and offline configuration suffice.
 - **Real alignment:** after `uv sync --locked --extra test --extra all` and
   installing LAST/BLAST+ as described in [troubleshooting](docs/troubleshooting.md),
   run `uv run --no-sync python scripts/check.py --integration` (add `--full`

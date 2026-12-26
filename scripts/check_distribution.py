@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import shutil
@@ -13,6 +14,93 @@ import tomllib
 from pathlib import Path
 
 from kffractbias.provenance import capture_source_metadata
+
+
+def check_rows(path: Path, columns: tuple[str, ...], expected: list[tuple[str, ...]]) -> None:
+    """Compare selected columns in file order, including missing or extra rows."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = [
+            tuple(row[key] for key in columns) for row in csv.DictReader(handle, delimiter="\t")
+        ]
+    assert rows == expected, (path.name, columns, rows)
+
+
+def check_neighborhood(loci: Path, context: Path, validation: str) -> None:
+    assert validation == "LOCUSKIT context v1: 2 focal records, 4 neighbor records", validation
+    check_rows(
+        loci,
+        ("gene_id", "start", "end", "strand"),
+        [
+            ("alpha_left", "100", "200", "+"),
+            ("alpha_focal", "300", "400", "+"),
+            ("alpha_right", "500", "600", "+"),
+            ("beta_left", "100", "200", "-"),
+            ("beta_focal", "300", "400", "-"),
+            ("beta_right", "500", "600", "-"),
+        ],
+    )
+    check_rows(
+        context,
+        ("record_type", "focal_id", "strand", "offset", "neighbor_id", "group_id", "group_size"),
+        [
+            ("focal", "alpha_focal", "+", "", "", "", ""),
+            ("neighbor", "alpha_focal", "+", "-1", "alpha_left", "group1", "2"),
+            ("neighbor", "alpha_focal", "+", "1", "alpha_right", "group2", "2"),
+            ("focal", "beta_focal", "-", "", "", "", ""),
+            ("neighbor", "beta_focal", "-", "-1", "beta_right", "group1", "2"),
+            ("neighbor", "beta_focal", "-", "1", "beta_left", "group2", "2"),
+        ],
+    )
+
+
+def check_calculation(
+    output: Path, version: str, expected_source: str, *, shim: bool
+) -> tuple[bytes, bytes]:
+    summary = json.loads((output / "kffractbias.summary.json").read_text(encoding="utf-8"))
+    assert summary["schema_version"] == 3
+    assert summary["program_version"] == version
+    packages = summary["runtime"]["packages"]
+    assert packages["locuskit"] == version
+    assert packages["kffractbias"] == (version if shim else None)
+    source_identity = summary["runtime"]["source"]
+    assert source_identity["python_source_sha256"] == expected_source
+    assert source_identity["git_commit"] is None
+    assert source_identity["git_dirty"] is None
+
+    counts = summary["counts"]
+    assert counts["synteny_pair_count"] == 3, counts
+    assert counts["gene_table_row_count"] == 8, counts
+    assert counts["window_table_row_count"] == 6, counts
+    genes = output / "kffractbias.genes.tsv"
+    windows = output / "kffractbias.windows.tsv"
+    check_rows(
+        genes,
+        ("target_gene", "query_seqid", "retained", "query_genes"),
+        [
+            ("t1", "chrA", "1", "q1"),
+            ("t1", "chrB", "0", ""),
+            ("t2", "chrA", "1", "q2"),
+            ("t2", "chrB", "0", ""),
+            ("t3", "chrA", "0", ""),
+            ("t3", "chrB", "1", "q3"),
+            ("t4", "chrA", "0", ""),
+            ("t4", "chrB", "0", ""),
+        ],
+    )
+    check_rows(
+        windows,
+        ("query_seqid", "start_rank", "retained_count", "retention_fraction", "retention_percent"),
+        [
+            ("chrA", "1", "2", "1", "100"),
+            ("chrA", "2", "1", "0.5", "50"),
+            ("chrA", "3", "0", "0", "0"),
+            ("chrB", "1", "0", "0", "0"),
+            ("chrB", "2", "1", "0.5", "50"),
+            ("chrB", "3", "1", "0.5", "50"),
+        ],
+    )
+    assert not list(output.glob("*.plot.*"))
+    return genes.read_bytes(), windows.read_bytes()
 
 
 def main() -> None:
@@ -37,37 +125,105 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="kffractbias-dist-") as temporary:
         work = Path(temporary)
 
-        def run(command: list[str], cwd: Path = work) -> None:
-            subprocess.run(command, cwd=cwd, env=environment, check=True)  # nosec B603
+        def run(command: list[str | Path], cwd: Path = work, *, capture: bool = False) -> str:
+            result = subprocess.run(  # nosec B603
+                command,
+                cwd=cwd,
+                env=environment,
+                check=True,
+                text=True,
+                stdout=subprocess.PIPE if capture else None,
+            )
+            return result.stdout.strip() if capture else ""
 
         venv = work / "wheel-env"
-        run(["uv", "venv", "--python", sys.executable, str(venv)])
-        python = str(venv / "bin" / "python")
-        run(["uv", "pip", "install", "--python", python, "--no-deps", "--no-index", str(wheel)])
+        run(["uv", "venv", "--python", sys.executable, venv])
+        python = venv / "bin" / "python"
+        locuskit = venv / "bin" / "locuskit"
+        kffractbias = venv / "bin" / "kffractbias"
+
+        def install(path: Path) -> None:
+            run(["uv", "pip", "install", "--python", python, "--no-deps", "--no-index", path])
+
+        install(wheel)
         run(
             [
                 python,
                 "-I",
                 "-c",
-                "import importlib.util, pathlib, sys, kffractbias; assert pathlib.Path(kffractbias.__file__).is_relative_to(sys.prefix); assert importlib.util.find_spec('matplotlib') is None",
+                "import importlib.util, pathlib, sys, kffractbias, locuskit\n"
+                "for package in (kffractbias, locuskit):\n"
+                "    assert pathlib.Path(package.__file__).is_relative_to(sys.prefix)\n"
+                "assert importlib.util.find_spec('matplotlib') is None",
             ]
         )
-        run([python, "-I", "-m", "locuskit", "--version"])
-        compat = work / "compat"
-        run(["uv", "build", "--wheel", "--out-dir", str(compat), str(root / "compat/kffractbias")])
-        (compat_wheel,) = compat.glob(f"kffractbias-{version}-*.whl")
+        for command, name in (
+            ([python, "-I", "-m", "locuskit"], "LOCUSKIT"),
+            ([locuskit], "LOCUSKIT"),
+            ([locuskit, "fractbias"], "kfFractBias"),
+            ([kffractbias], "kfFractBias"),
+        ):
+            reported = run([*command, "--version"], capture=True)
+            assert reported == f"{name} {version}", (command, reported)
+
+        neighborhood = shutil.copytree(root / "examples/neighborhoods", work / "neighborhoods")
+        loci = work / "loci.tsv"
+        context = work / "family.context.tsv"
+        mapping = neighborhood / "mapping.tsv"
+        run([locuskit, "loci", "--manifest_tsv", neighborhood / "genomes.tsv", "--out_file", loci])
         run(
             [
-                "uv",
-                "pip",
-                "install",
-                "--python",
-                python,
-                "--no-deps",
-                "--no-index",
-                str(compat_wheel),
+                locuskit,
+                "neighbors",
+                "--loci_tsv",
+                loci,
+                "--focal_tsv",
+                mapping,
+                "--groups_tsv",
+                neighborhood / "groups.tsv",
+                "--window",
+                "1",
+                "--out_file",
+                context,
             ]
         )
+        validation = run(
+            [locuskit, "validate", "--in_file", context, "--focal_tsv", mapping], capture=True
+        )
+        check_neighborhood(loci, context, validation)
+
+        example = shutil.copytree(root / "examples/minimal", work / "minimal")
+
+        def calculate(
+            command: list[str | Path], output: Path, *, shim: bool = False
+        ) -> tuple[bytes, bytes]:
+            run(
+                [
+                    *command,
+                    "calculate",
+                    "--target-bed",
+                    example / "target.bed",
+                    "--query-bed",
+                    example / "query.bed",
+                    "--synteny",
+                    example / "pairs.anchors",
+                    "--window-size",
+                    "2",
+                    "--output-dir",
+                    output,
+                    "--no-plot",
+                ]
+            )
+            return check_calculation(output, version, expected_source, shim=shim)
+
+        tables = calculate([locuskit, "fractbias"], work / "locuskit-result")
+        legacy_tables = calculate([kffractbias], work / "legacy-result")
+        assert legacy_tables == tables, "Console scripts produced different FractBias TSVs"
+
+        compat = work / "compat"
+        run(["uv", "build", "--wheel", "--out-dir", compat, root / "compat/kffractbias"])
+        (compat_wheel,) = compat.glob(f"kffractbias-{version}-*.whl")
+        install(compat_wheel)
         run(
             [
                 python,
@@ -76,35 +232,11 @@ def main() -> None:
                 "from importlib.metadata import version; assert version('kffractbias') == version('locuskit')",
             ]
         )
-        example = work / "example"
-        shutil.copytree(root / "examples" / "minimal", example)
-        run(
-            [
-                python,
-                "-I",
-                "-m",
-                "kffractbias",
-                "calculate",
-                "--target-bed",
-                str(example / "target.bed"),
-                "--query-bed",
-                str(example / "query.bed"),
-                "--synteny",
-                str(example / "pairs.anchors"),
-                "--window-size",
-                "2",
-                "--output-dir",
-                str(work / "result"),
-                "--no-plot",
-            ]
+        module_tables = calculate(
+            [python, "-I", "-m", "kffractbias"], work / "module-result", shim=True
         )
-        summary = json.loads((work / "result" / "kffractbias.summary.json").read_text())
-        assert summary["counts"]["synteny_pair_count"] > 0
-        assert summary["program_version"] == version
-        source_identity = summary["runtime"]["source"]
-        assert source_identity["python_source_sha256"] == expected_source
-        assert source_identity["git_commit"] is None
-        assert source_identity["git_dirty"] is None
+        assert module_tables == tables, "Module produced different FractBias TSVs"
+
         with tarfile.open(archive) as source:
             source.extractall(work / "source", filter="data")
         (extracted,) = (work / "source").iterdir()
@@ -117,7 +249,11 @@ def main() -> None:
             "CHANGELOG.md",
             "uv.lock",
             "scripts/check.py",
+            "scripts/check_distribution.py",
             "scripts/generate_example.py",
+            "scripts/generate_plot_example.py",
+            "tests/documentation.py",
+            "tests/test_documentation.py",
             "tests/test_metadata.py",
             "tests/test_locuskit.py",
             "compat/kffractbias/pyproject.toml",
@@ -129,9 +265,16 @@ def main() -> None:
             "examples/neighborhoods/genomes.tsv",
             "examples/neighborhoods/mapping.tsv",
             "examples/neighborhoods/groups.tsv",
+            "examples/minimal/README.md",
             "examples/minimal/target.bed",
+            "examples/minimal/query.bed",
+            "examples/minimal/pairs.anchors",
             "examples/annotations/README.md",
+            "examples/plots/README.md",
+            "examples/plots/retention.png",
+            "examples/plots/shared-reference.png",
             "docs/README.md",
+            "docs/comparison.md",
             "docs/formats.md",
             "docs/methods.md",
             "docs/migration.md",
@@ -156,9 +299,7 @@ def main() -> None:
             ],
             cwd=extracted,
         )
-        run(
-            [str(extracted / ".venv" / "bin" / "python"), "-I", "-m", "pytest", "-q"], cwd=extracted
-        )
+        run([extracted / ".venv/bin/python", "-I", "-m", "pytest", "-q"], cwd=extracted)
     print("Wheel and sdist passed isolated checks.")
 
 
