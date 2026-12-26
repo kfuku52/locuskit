@@ -109,6 +109,25 @@ def has_locus(row: ContextRow) -> bool:
     return all(bits)
 
 
+def _known_positions(
+    coordinates: dict[str, dict[str, ContextRow]],
+) -> dict[tuple[str, str], tuple[int, int]]:
+    """Index each distinct positioned gene by rank and known contig size."""
+    positions = {}
+    for species, genes in coordinates.items():
+        # Each species has one assembly and one coordinate record per gene.
+        contigs: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+        for gene, row in genes.items():
+            assert row.start is not None and row.end is not None
+            contigs[row.seqid].append((row.start, row.end, gene))
+        for contig in contigs.values():
+            contig.sort()
+            size = len(contig)
+            for index, (_, _, gene) in enumerate(contig):
+                positions[species, gene] = index, size
+    return positions
+
+
 def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = None) -> None:
     by_focal: dict[str, ContextRow] = {}
     neighbors: dict[str, dict[int, ContextRow]] = defaultdict(dict)
@@ -208,6 +227,7 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
         )
     if focals is not None and {k: row.species_id for k, row in by_focal.items()} != focals:
         raise ValueError("Context focal IDs/species differ from the gene-to-species mapping")
+    positions = _known_positions(coordinates)
     for gene, focal in by_focal.items():
         linked = neighbors.get(gene, {})
         if focal.status == "annotation_missing" and focal.species_id in coordinates:
@@ -227,17 +247,16 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
                 raise ValueError(f"{gene}: imported legacy neighbors cannot have coordinates")
         elif focal.status == "observed":
             up, down = focal.observed_upstream, focal.observed_downstream
-            assert up is not None and down is not None
+            assert up is not None and down is not None and focal.window is not None
             if focal.circular_length is not None and down - up not in (0, 1):
                 raise ValueError(f"{gene}: inconsistent coverage on a circular replicon")
             if len(linked) != up + down or any(not -up <= offset <= down for offset in linked):
                 raise ValueError(f"{gene}: offsets do not match the stated observed coverage")
-            previous: tuple[int, int, str] | None = None
-            wraps = 0
-            first_order = None
+            # Every intervening rank is reported, so omitting unseen loci
+            # outside the window cannot change any of these offsets.
+            index, size = positions[focal.species_id, gene]
             direction = 1 if focal.strand == "+" else -1
-            for offset in range(-up, down + 1):
-                row = linked[offset] if offset else focal
+            for offset, row in linked.items():
                 if (
                     row.start is None
                     or row.end is None
@@ -245,24 +264,22 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
                     or row.seqid != focal.seqid
                 ):
                     raise ValueError(f"{gene}: neighbor must occupy the focal assembly and contig")
-                order = (row.start, row.end, row.neighbor_id if offset else gene)
-                if previous is not None and (
-                    (direction == 1 and previous >= order)
-                    or (direction == -1 and previous <= order)
-                ):
-                    wraps += 1
-                if first_order is None:
-                    first_order = order
-                previous = order
-            if (
-                focal.circular_length
-                and previous != first_order
-                and previous is not None
-                and first_order is not None
-            ):
-                wraps += int(previous > first_order if direction == 1 else previous < first_order)
-            if wraps > int(focal.circular_length is not None):
-                raise ValueError(f"{gene}: offsets contradict coordinates or focal strand")
+                expected = index + direction * offset
+                if focal.circular_length is not None:
+                    expected %= size
+                if positions[focal.species_id, row.neighbor_id][0] != expected:
+                    raise ValueError(
+                        f"{gene}: offsets contradict coordinates or focal strand at offset {offset}"
+                    )
+            if focal.circular_length is not None:
+                # Ties go downstream, so if either side is short, upstream
+                # is short and the window must exhaust the circle.
+                if up < focal.window and len(linked) + 1 < size:
+                    raise ValueError(f"{gene}: circular coverage omits known loci")
+            else:
+                left, right = (up, down) if direction == 1 else (down, up)
+                if left < min(index, focal.window) or right < min(size - index - 1, focal.window):
+                    raise ValueError(f"{gene}: truncated coverage contradicts known contig extent")
         elif linked:
             raise ValueError(f"{gene}: neighbors supplied for an unavailable focal")
     sizes: dict[str, int] = defaultdict(int)

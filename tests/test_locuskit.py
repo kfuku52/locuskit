@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 from locuskit.cli import main
-from locuskit.context import COLUMNS, read_context
+from locuskit.context import COLUMNS, read_context, validate_context
+from locuskit.loci import Locus
+from locuskit.neighbors import extract
 from locuskit.tables import write_table
 
 
@@ -532,6 +534,35 @@ def test_context_checks_genomic_direction_and_locus_identity(tmp_path: Path, cap
     for status in ("annotation_missing", "locus_missing"):
         assert validate(focal, dict(neighbor, start=20, end=25), dict(missing, status=status)) == 2
         assert "missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("strand", ["+", "-"])
+def test_observed_offset_cannot_skip_another_focals_neighbor(strand: str) -> None:
+    a = Locus("s", "asm", "a", "ctg", 10, 20, strand)
+    b = Locus("s", "asm", "b", "ctg", 10, 20, ".")
+    c = Locus("s", "asm", "c", "ctg", 10, 20, "+")
+    # Only c's window reveals b, which sorts between a and c by gene ID.
+    other = extract({"c": "s"}, [a, b, c], 1)
+    partial = extract({"a": "s"}, [a, c], 1)
+    validate_context(partial)
+    validate_context(other + extract({"a": "s"}, [a, b, c], 1))
+    with pytest.raises(ValueError, match="a: offsets contradict"):
+        validate_context(partial + other)
+
+
+@pytest.mark.parametrize("strand", ["+", "-"])
+def test_short_window_checks_only_known_loci_on_the_same_contig(strand: str) -> None:
+    a = Locus("s", "asm", "a", "ctg", 10, 15, strand)
+    b = Locus("s", "asm", "b", "ctg", 20, 25, "+")
+    independent = [
+        Locus("s", "asm", "x", "other", 30, 35, "+"),
+        Locus("t", "asm", "y", "ctg", 30, 35, "-"),
+    ]
+    rows = extract({"a": "s", "x": "s", "y": "t"}, [a, b, *independent], 2)
+    validate_context(rows)
+    c = Locus("s", "asm", "c", "ctg", 30, 35, "?")
+    with pytest.raises(ValueError, match="a: .*coverage"):
+        validate_context(rows + extract({"c": "s"}, [c], 1))
 
 
 def test_cli_reports_truncated_gzip(tmp_path: Path, capsys) -> None:

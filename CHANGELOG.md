@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reject observed neighborhood windows that skip a locus shown elsewhere in
+  the table or report a short window despite known loci beyond its boundary.
+  This check covers linear and circular contigs on both strands.
 - Speed up overlapping FractBias report windows by reusing copy counts and
   segment evidence across adjacent windows.
 - Speed up dense FractBias TSV output by reusing formatted retention values

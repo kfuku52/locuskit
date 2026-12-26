@@ -124,11 +124,20 @@ neighbor adds the neighbor ID and signed rank relative to the transcription
 direction of its focal gene. Rank -1 is the nearest upstream gene and +1 is the
 nearest downstream gene. Positions are ordered by start, end and gene ID on
 each contig. Intervals describe the gene on the row. The assembly and contig are
-shared between a focal gene and its neighbors. Validation checks that every
-appearance of a locus has the same coordinates and that ranks follow the
-focal strand and the genomic order. Coverage counts reflect supplied
-annotation and can be zero. A truncated window can reflect the available
-annotation near a contig boundary.
+shared between a focal gene and its neighbors. Coverage counts reflect the
+supplied annotation and can be zero.
+
+Repeated appearances of a locus must agree on coordinates. Validation
+checks signed ranks against the focal strand and the order of distinct
+positioned loci on the same contig in the same species. An observed window
+reports every rank out to each observed limit. It therefore cannot skip a
+known locus, even one shown only as another gene's neighbor or as a focal
+gene of unknown orientation.
+
+On a linear contig, a side shorter than the requested window must reach
+the last known locus in that direction. Loci beyond a full window need
+not appear in the table. Validation cannot detect a locus absent from
+every row.
 
 | Field | Meaning |
 |---|---|
@@ -193,6 +202,11 @@ signed neighbors and homology assignments when assessing copy identity.
 On a circle the nearest loci wrap across the origin. At most one offset is
 reported per other locus, with an evenly distant opposite locus assigned
 downstream. The actual upstream and downstream counts are reported separately.
+If either count falls short of the requested window, the two sides together
+must include every other known locus on that circle. For example, with four
+loci and a window of two, the opposite locus takes rank +2 and the only
+upstream rank is -1.
+
 Tables containing circular positions use context schema 2, which adds
 `circular_length`; the command continues to read and write schema 1 for
 ordinary linear neighborhoods.

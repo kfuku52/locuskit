@@ -1,7 +1,9 @@
 import pytest
 
 from locuskit.cli import main
-from locuskit.context import read_context
+from locuskit.context import read_context, validate_context
+from locuskit.loci import Locus
+from locuskit.neighbors import extract
 from locuskit.replicons import locus_span
 
 
@@ -78,6 +80,28 @@ def test_physical_copies_wrap_and_validate(tmp_path):
     before = locus.read_bytes()
     rep.write_text(rep.read_text().replace("circular", "linear"))
     assert main(args) == 2 and locus.read_bytes() == before
+
+
+@pytest.mark.parametrize("strand", ["+", "-"])
+def test_circular_windows_check_wrap_and_downstream_tie(strand):
+    loci = [Locus("s", "asm", gene, "ctg", i, i, strand, 100) for i, gene in enumerate("abcd", 1)]
+    a, b, c, d = loci
+    other = extract({"c": "s"}, loci, 1)
+    full = extract({"a": "s"}, loci, 2)
+    assert [r.neighbor_id for r in full if r.offset == 2] == ["c"]
+    validate_context(full + other)
+
+    # Crossing the origin from a must reach d before c.
+    with pytest.raises(ValueError, match="a: offsets contradict"):
+        validate_context(extract({"a": "s"}, [a, b, c], 1) + other)
+
+    # A two-locus circle puts its only neighbor downstream. More known
+    # loci contradict that coverage even when the downstream rank is right.
+    downstream = b if strand == "+" else d
+    pair = extract({"a": "s"}, [a, downstream], 1)
+    validate_context(pair)
+    with pytest.raises(ValueError, match="a: .*coverage"):
+        validate_context(pair + other)
 
 
 def test_span_parts_follow_strand_and_reject_extra_turn():
