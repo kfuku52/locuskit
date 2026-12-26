@@ -114,10 +114,21 @@ job installs the comparison extras as well; external LAST/BLAST integration
 runs on Linux/Python 3.12 and 3.14. Distribution checks compare source fingerprints
 between checkout, wheel, and sdist, including a wheel without Git provenance.
 
-Run `python scripts/benchmark.py --genes 10000 --queries 100` to measure dense
-streaming tables. Compare equal Python/dependency environments and TSV hashes;
-measure Python allocation peaks separately with `--trace-memory`, since the
-tracer changes timing. Do not make noisy wall-clock thresholds a CI gate.
+Run the dense synthetic benchmark in the locked environment above. It streams
+rows by default for 10,000 genes and 100 queries. Each query needs a match,
+so keep `--queries` at or below `--genes`.
+
+```bash
+uv run --no-sync python scripts/benchmark.py --window-size 100 --step-size 1    # overlap (defaults)
+uv run --no-sync python scripts/benchmark.py --window-size 100 --step-size 150  # gaps
+```
+
+Add `--collect-rows` to retain rows in memory. Run `--trace-memory` separately
+for peak Python allocations because tracing slows the run. Save each command
+with its JSON, which omits window settings. Repeat the same command across
+revisions on the same machine with identical Python and dependencies. Verify
+row counts and both TSV hashes match before comparing elapsed time and peak
+RSS. Keep timing thresholds out of CI.
 
 The quality job caches the same locked optional environment as integration.
 Inspect setup/cache, aligner installation, and test-step durations separately

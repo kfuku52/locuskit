@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -106,6 +107,39 @@ def test_streamed_and_collected_tables_are_identical(tmp_path):
     assert json.loads(streamed.summary_path.read_text())["counts"]["gene_table_row_count"] == len(
         collected.gene_rows
     )
+
+
+def _run_benchmark(*args):
+    script = Path(__file__).resolve().parents[1] / "scripts/benchmark.py"
+    return subprocess.run(
+        [sys.executable, script, "--genes", "12", *args], capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize("size,step,rows", [(2, 1, 20), (2, 4, 8), (7, 1, 0)])
+def test_benchmark_counts_complete_windows(size, step, rows):
+    # Two six-gene chromosomes, each profiled against both queries.
+    run = _run_benchmark("--queries", "2", "--window-size", str(size), "--step-size", str(step))
+    run.check_returncode()
+    report = json.loads(run.stdout)
+    assert report["gene_rows"] == 24
+    assert report["window_rows"] == rows
+    assert set(report["tsv_sha256"]) == {"genes", "windows"}
+
+
+@pytest.mark.parametrize(
+    "args,error",
+    [
+        (["--queries", "13"], "--queries cannot exceed --genes"),
+        (["--queries", "2", "--window-size", "0"], "--window-size must be positive"),
+        (["--queries", "2", "--step-size", "-1"], "--step-size must be positive"),
+    ],
+)
+def test_benchmark_rejects_invalid_workloads(args, error):
+    run = _run_benchmark(*args)
+    assert run.returncode == 2
+    assert error in run.stderr
+    assert not run.stdout
 
 
 def test_hash_seed_does_not_change_table_order(tmp_path):

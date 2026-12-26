@@ -18,6 +18,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genes", type=int, default=10000)
     parser.add_argument("--queries", type=int, default=100)
+    parser.add_argument(
+        "--window-size", type=int, default=100, help="Genes per window (default %(default)s)"
+    )
+    parser.add_argument(
+        "--step-size", type=int, default=1, help="Genes between window starts (default %(default)s)"
+    )
     parser.add_argument("--collect-rows", action="store_true")
     parser.add_argument(
         "--trace-memory", action="store_true", help="Measure Python allocations (slows the run)"
@@ -25,6 +31,15 @@ def main() -> None:
     args = parser.parse_args()
     if args.genes < 2 or args.queries < 1:
         parser.error("require at least two genes and one query sequence")
+    if args.queries > args.genes:
+        parser.error("--queries cannot exceed --genes because each query needs a matched gene")
+    if args.window_size < 1:
+        parser.error("--window-size must be positive")
+    if args.step_size < 1:
+        parser.error("--step-size must be positive")
+    fields = AnalysisConfig.__dataclass_fields__
+    if "step_size" not in fields and args.step_size != 1:
+        parser.error("this version of AnalysisConfig only supports --step-size 1")
     with tempfile.TemporaryDirectory(prefix="kffractbias-benchmark-") as temporary:
         root = Path(temporary)
         target, query, anchors = (
@@ -42,11 +57,11 @@ def main() -> None:
             tracemalloc.start()
         start = time.perf_counter()
         # This also runs against older revisions for controlled comparisons.
-        options = (
-            {"collect_rows": args.collect_rows}
-            if "collect_rows" in AnalysisConfig.__dataclass_fields__
-            else {}
-        )
+        options = {}
+        if "collect_rows" in fields:
+            options["collect_rows"] = args.collect_rows
+        if "step_size" in fields:
+            options["step_size"] = args.step_size
         result = calculate_fractionation_bias(
             AnalysisConfig(
                 anchors,
@@ -54,7 +69,7 @@ def main() -> None:
                 target,
                 query,
                 root / "out",
-                window_size=100,
+                window_size=args.window_size,
                 make_plot=False,
                 **options,
             )
