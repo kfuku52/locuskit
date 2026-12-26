@@ -41,8 +41,10 @@ These figures use synthetic synteny and 40-gene sliding windows. See the
 ### Chromosome retention profiles (`calculate`)
 
 Each line shows the percentage of reference genes in the window with a
-syntenic match on one query chromosome. `compare` and `selfcompare` use the
-same figure format.
+syntenic match on one query chromosome. A single complete window appears as
+a dot at its midpoint, even at 0% retention. The legend preserves query
+sequence IDs, including leading underscores. `compare` and `selfcompare` use
+the same figure format.
 
 ![Sliding-window retention for query chromosomes chr1A and chr1B](../examples/plots/retention.png)
 

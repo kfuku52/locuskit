@@ -45,7 +45,11 @@ When no reference sequence contains enough eligible genes for a complete window,
 With an explicit `--target-seqids` selection, the default figure includes those
 sequences even when they have no complete windows.
 
-The black trace shows total detected copies divided by expected depth in normalised figures. Coloured traces show individual local-copy detection without dividing by depth. Raw figures retain the summed percentage, which can exceed 100. Boxplots describe overlapping windows and do not constitute independent statistical observations. All plots use common vertical limits across species. Profile x axes use the full reference chromosome ranks for every species; `k` in a tick label denotes 1000 genes. Copy traces break at native segment or assignment changes.
+The black trace shows total detected copies divided by expected depth in normalised figures. Coloured traces show individual local-copy detection without dividing by depth. Raw figures retain the summed percentage, which can exceed 100. Boxplots describe overlapping windows and do not constitute independent statistical observations. All plots use common vertical limits across species. Profile x axes use the full reference chromosome ranks for every species; `k` in a tick label denotes 1000 genes.
+
+Missing windows leave gaps in the profiles. Copy traces also break at native
+segment or assignment changes. A dot marks an isolated estimate on either
+trace, including an estimated zero on the baseline.
 
 `--plot-config` accepts JSON keys `font_family`, `font_size`, `font_files`, `width_pt`, `height_pt`, `dpi`, `reference_seqids`, and `representative_seqids`. Defaults are DejaVu Sans, 8 pt, 518.4 pt wide, 180 pt per species, 300 dpi, and the first three reference sequences. `reference_seqids` explicitly orders displayed reference chromosomes and preserves empty chromosomes as not estimable. It must contain every observed window sequence and may only name sequences present in the reference BED. Font-file paths are relative to this JSON. Text bounds and resolved fonts are verified before publication.
 

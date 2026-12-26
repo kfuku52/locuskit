@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from itertools import groupby, islice
 from pathlib import Path
+from typing import Any
 
 from .profiles import WindowRow
 
@@ -14,14 +16,47 @@ MAX_QUERIES_PER_PANEL = 12
 
 def preflight_plot() -> None:
     try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot  # noqa: F401
+        import matplotlib.backends.backend_agg  # noqa: F401
+        import matplotlib.figure  # noqa: F401
     except ImportError as exc:
         raise RuntimeError(
             "Plotting requires matplotlib; rerun with --no-plot to omit figures"
         ) from exc
+
+
+@contextmanager
+def _figure(*, figsize: tuple[float, float], layout: str | None = None) -> Iterator[Any]:
+    from matplotlib import rc_context, rcParams
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    # Boxplot iterates rcParams, which can select a GUI backend. Preserve even
+    # an unresolved backend explicitly because rc_context does not restore it.
+    backend = rcParams._get("backend")
+    try:
+        with rc_context({"backend": "Agg", "text.parse_math": False, "text.usetex": False}):
+            figure = Figure(figsize=figsize, layout=layout)
+            FigureCanvasAgg(figure)
+            yield figure
+    finally:
+        rcParams._set("backend", backend)
+
+
+def _plot_trace(
+    axis: Any, x: Sequence[float], y: Sequence[float], *, marker_size: float = 3, **style: Any
+) -> None:
+    # Only a finite run of length one has no line segment to draw.
+    isolated = [
+        i
+        for i, value in enumerate(y)
+        if math.isfinite(value)
+        and (i == 0 or not math.isfinite(y[i - 1]))
+        and (i + 1 == len(y) or not math.isfinite(y[i + 1]))
+    ]
+    if isolated:
+        # A zero can sit exactly on the lower spine of a comparison panel.
+        style.update(marker="o", markersize=marker_size, markevery=isolated, clip_on=False)
+    axis.plot(x, y, **style)
 
 
 def _panels(rows: Iterable[WindowRow]) -> Iterator[tuple[str, list[tuple[str, array, array]]]]:
@@ -52,7 +87,7 @@ def plot_windows(
     window_size: int,
 ) -> dict[str, int]:
     preflight_plot()
-    import matplotlib.pyplot as plt
+    from matplotlib import colormaps
     from matplotlib.backends.backend_pdf import PdfPages
 
     panels = _panels(rows)
@@ -65,10 +100,8 @@ def plot_windows(
             count = len(page)
             columns = 1 if count < 4 else 2
             plot_rows = max(1, math.ceil(count / columns))
-            figure, axes = plt.subplots(
-                plot_rows, columns, figsize=(7 * columns, 3.2 * plot_rows), squeeze=False
-            )
-            try:
+            with _figure(figsize=(7 * columns, 3.2 * plot_rows)) as figure:
+                axes = figure.subplots(plot_rows, columns, squeeze=False)
                 flat_axes = list(axes.flat)
                 if not page:
                     flat_axes[0].text(
@@ -79,15 +112,25 @@ def plot_windows(
                         va="center",
                     )
                 for axis, (target, series) in zip(flat_axes[:count], page, strict=True):
-                    color_map = plt.get_cmap("turbo", max(1, len(series)))
+                    color_map = colormaps["turbo"].resampled(len(series))
                     for index, (query, x, y) in enumerate(series):
-                        axis.plot(x, y, linewidth=1.5, label=query, color=color_map(index))
+                        _plot_trace(axis, x, y, linewidth=1.5, label=query, color=color_map(index))
                     axis.set_title(f"{target_name}: {target}", loc="left", fontweight="bold")
                     axis.set_xlabel(f"Target gene rank (window={window_size})")
                     axis.set_ylabel("Retention (%)")
                     axis.set_ylim(-2, 102)
                     axis.grid(axis="y", alpha=0.25)
-                    axis.legend(title=query_name, fontsize="small", frameon=False, ncol=2)
+                    # Matplotlib 3.9 filters even explicit labels beginning with "_".
+                    legend = axis.legend(
+                        axis.lines,
+                        [""] * len(series),
+                        title=query_name,
+                        fontsize="small",
+                        frameon=False,
+                        ncol=2,
+                    )
+                    for text, line in zip(legend.get_texts(), axis.lines, strict=True):
+                        text.set_text(line.get_label())
                 for axis in flat_axes[count:]:
                     axis.axis("off")
                 page_count += 1
@@ -100,8 +143,6 @@ def plot_windows(
                 pdf.savefig(figure, bbox_inches="tight")
                 if page_count == 1:
                     figure.savefig(png_path, dpi=180, bbox_inches="tight")
-            finally:
-                plt.close(figure)
             if not page:
                 break
     return {

@@ -10,6 +10,61 @@ def write(path: Path, text: str) -> Path:
     return path
 
 
+def test_single_window_markers_and_literal_labels(tmp_path, monkeypatch):
+    mpl = pytest.importorskip("matplotlib")
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    from kffractbias.io import Gene
+    from kffractbias.plotting import plot_windows
+    from kffractbias.profiles import RetentionProfile
+
+    queries = ["_q$1$", "q$2$"]
+    profile = RetentionProfile(
+        {
+            "c$1$": [Gene("c$1$", 0, 3, "t")],
+            "d2": [Gene("d2", i, i + 1, str(i)) for i in range(3)],
+        },
+        queries,
+        {"t": {queries[0]: {"hit"}}},
+        1,
+        1,
+    )
+    pages = []
+    savefig = PdfPages.savefig
+
+    def capture(pdf, figure, **kwargs):
+        pages.append(figure)
+        return savefig(pdf, figure, **kwargs)
+
+    monkeypatch.setattr(PdfPages, "savefig", capture)
+    before = mpl.rcParams.copy()
+    plot_windows(
+        profile.window_rows(),
+        tmp_path / "plot.pdf",
+        tmp_path / "plot.png",
+        target_name="T$1$",
+        query_name="Q$2$",
+        window_size=1,
+    )
+    (page,) = pages
+    single, dense = page.axes
+    assert [line.get_ydata().tolist() for line in single.lines] == [[100], [0]]
+    assert all(line.get_marker() == "o" and line.get_markevery() == [0] for line in single.lines)
+    assert single.get_ylim() == (-2, 102)
+    assert all(line.get_marker() == "None" and line.get_linestyle() == "-" for line in dense.lines)
+    for axis in page.axes:
+        assert [t.get_text() for t in axis.get_legend().get_texts()] == queries
+    labels = [t for t in page.findobj(mpl.text.Text) if "$" in t.get_text()]
+    assert {t.get_text() for t in labels} >= {
+        "T$1$: c$1$",
+        "Q$2$",
+        "kfFractBias: T$1$ vs Q$2$ (page 1)",
+        *queries,
+    }
+    assert all(not t.get_parse_math() for t in labels)
+    assert mpl.rcParams.copy() == before
+
+
 def test_plot_outputs_are_created_and_stale_plots_are_removed(tmp_path: Path) -> None:
     pytest.importorskip("matplotlib")
     target = write(tmp_path / "target.bed", "chr2\t0\t10\tt1\nchr10\t0\t10\tt2\n")

@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Show isolated FractBias window estimates as dots in retention and comparison
+  plots. Preserve leading underscores in retention legends and display dollar
+  signs literally in figure labels.
 - Speed up `neighbors-batch --hits_tsv` by indexing each observed ID once and
   limiting how many hits each family reads for highly connected IDs.
 - Stop publication when FractBias detects a replaced prefix lock or a changed

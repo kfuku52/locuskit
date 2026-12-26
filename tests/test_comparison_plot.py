@@ -1,6 +1,8 @@
 """Publication styling must preserve sequence identity and numerical profiles."""
 
 import json
+import xml.etree.ElementTree as ET
+from dataclasses import replace
 
 import pytest
 
@@ -39,6 +41,10 @@ def inputs(tmp_path, series_count=12):
 
 def draw(tmp_path, config, series_count=12):
     item, rows = inputs(tmp_path, series_count)
+    return render(tmp_path, item, rows, {"width_pt": 650, "height_pt": 300, **config})
+
+
+def render(tmp_path, item, rows, config):
     out = tmp_path / "plots"
     out.mkdir()
     outputs = {
@@ -52,8 +58,72 @@ def draw(tmp_path, config, series_count=12):
         [rows],
         {p: p for p in outputs.values()},
         outputs,
-        {"width_pt": 650, "height_pt": 300, **config},
+        config,
     )
+
+
+def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, monkeypatch):
+    import matplotlib as mpl
+    import numpy as np
+    from matplotlib.figure import Figure
+
+    item, _ = inputs(tmp_path, series_count=2)
+    item = replace(item, species="Example_sp$1$")
+    chrom = "_chr$1$"
+    item.target_bed.write_text(item.target_bed.read_text().replace("chr1", chrom))
+    rows = []
+    for rank, value in enumerate([None, 0, None, 20, 30, 40], 1):
+        copies = {} if value is None else {"all:q1": value}
+        if rank >= 4:
+            copies["all:q2"] = value
+        rows.append(
+            {
+                "target_seqid": chrom,
+                "start_rank": rank,
+                "end_rank": rank,
+                "total_percent": None if value is None else 2 * value,
+                "normalised_percent": value,
+                "copy_percent": copies,
+                "segment_ids": {k: "B" if k == "all:q1" and rank == 5 else "A" for k in copies},
+            }
+        )
+    rows.append({**rows[0], "target_seqid": "chr2"})  # Only a missing window.
+    figures = []
+    savefig = Figure.savefig
+
+    def capture(figure, path, **kwargs):
+        if figure not in figures:
+            figures.append(figure)
+        return savefig(figure, path, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", capture)
+    before = mpl.rcParams.copy()
+    render(tmp_path, item, rows, {"reference_seqids": [chrom, "chr2"]})
+    normalised, raw, first_page, empty_page = figures
+    for figure, scale in [(normalised, 1), (raw, 2), (first_page, 1)]:
+        axis = next(ax for ax in figure.axes if ax.get_title() == chrom)
+        total, a, b, continuous, baseline = axis.lines
+        assert axis.get_xlim() == (1, 6) and axis.get_ylim() == (0, 102)
+        np.testing.assert_equal(
+            total.get_ydata(), np.array([np.nan, 0, np.nan, 20, 30, 40]) * scale
+        )
+        np.testing.assert_equal(a.get_ydata(), [np.nan, 0, np.nan, 20, np.nan, 40])
+        np.testing.assert_equal(b.get_ydata(), [np.nan, np.nan, np.nan, np.nan, 30, np.nan])
+        for line, indices in [(total, [1]), (a, [1, 3, 5]), (b, [4])]:
+            assert line.get_marker() == "o" and line.get_markevery() == indices
+            assert not line.get_clip_on()
+        assert a.get_markersize() > total.get_markersize()
+        assert continuous.get_marker() == baseline.get_marker() == "None"
+        assert continuous.get_linestyle() == "-"
+    empty = empty_page.axes[0]
+    assert "Not estimable" in [t.get_text() for t in empty.texts]
+    assert all(line.get_marker() == "None" for line in empty.lines)
+    assert first_page.axes[0].get_title(loc="left") == f"Example sp$1$: {chrom}"
+    for view in ["normalised", "raw"]:
+        texts = list(ET.parse(tmp_path / "plots" / f"{view}.svg").getroot().itertext())
+        assert texts.count(chrom) == 2  # Boxplot tick and profile title.
+        assert "Example sp$1$" in texts
+    assert mpl.rcParams.copy() == before
 
 
 @pytest.mark.parametrize("palette", ["categorical", "pastel"])

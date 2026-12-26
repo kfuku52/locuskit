@@ -21,17 +21,16 @@ def plot_comparison(
     *,
     target_seqids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    from .plotting import preflight_plot
+    from .plotting import _figure, _plot_trace, preflight_plot
 
     preflight_plot()
-    import matplotlib.pyplot as plt
-    from matplotlib import font_manager
+    from matplotlib import colormaps, font_manager, rc_context
     from matplotlib.backends.backend_pdf import PdfPages
     from matplotlib.colors import to_hex, to_rgba
     from matplotlib.legend_handler import HandlerTuple
     from matplotlib.lines import Line2D
     from matplotlib.text import Text
-    from matplotlib.ticker import FuncFormatter
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
 
     allowed = {
         "font_family",
@@ -83,7 +82,7 @@ def plot_comparison(
     def default_colour(index: int) -> str:
         # Preserve the first ten categorical colours, then extend without cycling.
         rgb = (
-            plt.get_cmap("tab10")(index)[:3]
+            colormaps["tab10"](index)[:3]
             if index < 10
             else colorsys.hls_to_rgb((index * 0.618033988749895) % 1, 0.5, 0.7)
         )
@@ -176,6 +175,13 @@ def plot_comparison(
         renderer = figure.canvas.get_renderer()
         unused = set()
         for axis in figure.axes:
+            # Long literal chromosome ticks can push the panel up. Constrained
+            # layout ignores the height of the rotated y label.
+            label = axis.yaxis.label
+            overflow = label.get_window_extent(renderer).y1 - figure.bbox.y1
+            if overflow > 0 and axis.bbox.height > 0:
+                margin = renderer.points_to_pixels(size / 2)
+                label.set_y(0.5 - (overflow + margin) / axis.bbox.height)
             for ticks, limits in [(axis.xaxis, axis.get_xlim()), (axis.yaxis, axis.get_ylim())]:
                 low, high = sorted(limits)
                 for tick in ticks.get_major_ticks() + ticks.get_minor_ticks():
@@ -210,9 +216,11 @@ def plot_comparison(
         field = "normalised_percent" if normalised else "total_percent"
         y = [r[field] if r[field] is not None else math.nan for r in selected]
         # The numerical rank remains fixed; NA windows leave visible gaps.
-        axis.plot(
+        _plot_trace(
+            axis,
             x,
             y,
+            marker_size=2.5,
             color=total_colour,
             linewidth=1.1,
             zorder=3,
@@ -228,9 +236,12 @@ def plot_comparison(
                     else math.nan
                     for r in selected
                 ]
-                axis.plot(
+                _plot_trace(
+                    axis,
                     x,
                     values,
+                    # Keep a rim of colour when the total coincides, including at zero.
+                    marker_size=4,
                     color=series_colours[item.analysis_id][key.split(":", 1)[1]],
                     linewidth=0.55,
                     alpha=alpha,
@@ -241,7 +252,7 @@ def plot_comparison(
         axis.set_xlabel("Gene rank")
         count = reference_counts[chrom]
         axis.set_xlim((1, count) if count > 1 else (0.5, 1.5))
-        axis.xaxis.set_major_locator(plt.MaxNLocator(4, integer=True))
+        axis.xaxis.set_major_locator(MaxNLocator(4, integer=True))
         axis.xaxis.set_major_formatter(
             FuncFormatter(
                 lambda value, position: f"{value / 1000:g}k" if abs(value) >= 1000 else f"{value:g}"
@@ -297,7 +308,7 @@ def plot_comparison(
         "pdf.fonttype": 42,
         "svg.fonttype": "none",
     }
-    with plt.rc_context(style):
+    with rc_context(style):
         normalised_upper = max(
             102,
             max(
@@ -321,8 +332,7 @@ def plot_comparison(
         )
         for normalised in [True, False]:
             kind = "normalised" if normalised else "raw"
-            figure = plt.figure(figsize=(width / 72, height / 72), layout="constrained")
-            try:
+            with _figure(figsize=(width / 72, height / 72), layout="constrained") as figure:
                 grid = figure.add_gridspec(len(items), 2, width_ratios=[1.15, 1])
                 for index, (item, rows) in enumerate(zip(items, windows, strict=True)):
                     axis = figure.add_subplot(grid[index, 0])
@@ -365,7 +375,7 @@ def plot_comparison(
                         curves(trace, item, rows, chrom, normalised)
                         if j == 0:
                             trace.set_ylabel("Syntelog detection (%)")
-                        trace.xaxis.set_major_locator(plt.MaxNLocator(2))
+                        trace.xaxis.set_major_locator(MaxNLocator(2))
                 add_legend(figure, normalised)
                 finish(figure)
                 for ext in ["pdf", "png", "svg"]:
@@ -373,21 +383,13 @@ def plot_comparison(
                     if path is None:
                         raise ValueError("Missing staged figure path")
                     figure.savefig(path, dpi=dpi)
-            finally:
-                plt.close(figure)
         all_path = staged[outputs["all_pdf"]]
         if all_path is None:
             raise ValueError("Missing all-chromosome PDF path")
         with PdfPages(all_path, metadata={"CreationDate": None, "ModDate": None}) as pdf:
             for chrom in chromosomes:
-                figure, axes = plt.subplots(
-                    len(items),
-                    1,
-                    figsize=(width / 72, height / 72),
-                    squeeze=False,
-                    layout="constrained",
-                )
-                try:
+                with _figure(figsize=(width / 72, height / 72), layout="constrained") as figure:
+                    axes = figure.subplots(len(items), 1, squeeze=False)
                     for item, rows, axis in zip(items, windows, axes[:, 0], strict=True):
                         curves(axis, item, rows, chrom, all_scale == "normalised")
                         axis.set_title(
@@ -399,8 +401,6 @@ def plot_comparison(
                     add_legend(figure, all_scale == "normalised")
                     finish(figure)
                     pdf.savefig(figure)
-                finally:
-                    plt.close(figure)
     return {
         "font_family": family,
         "font_size_pt": size,
