@@ -16,6 +16,12 @@ from pathlib import Path
 from kffractbias.provenance import capture_source_metadata
 
 
+def source_hash(package: Path) -> str:
+    digest = capture_source_metadata(package)["python_source_sha256"]
+    assert digest is not None, f"Cannot fingerprint Python sources in {package}"
+    return digest
+
+
 def check_rows(path: Path, columns: tuple[str, ...], expected: list[tuple[str, ...]]) -> None:
     """Compare selected columns in file order, including missing or extra rows."""
     with path.open(encoding="utf-8", newline="") as handle:
@@ -104,12 +110,17 @@ def check_calculation(
 
 
 def main() -> None:
+    if not __debug__:
+        raise SystemExit(
+            "Distribution checks require assertions. Remove -O/-OO and unset PYTHONOPTIMIZE."
+        )
+
     root = Path(__file__).resolve().parents[1]
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     (wheel,) = (root / "dist").glob(f"locuskit-{version}-*.whl")
     archive = root / "dist" / f"locuskit-{version}.tar.gz"
-    expected_source = capture_source_metadata(root / "src" / "kffractbias")["python_source_sha256"]
-    assert expected_source is not None
+    expected_source = source_hash(root / "src/kffractbias")
+    expected_locuskit = source_hash(root / "src/locuskit")
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -146,7 +157,7 @@ def main() -> None:
             run(["uv", "pip", "install", "--python", python, "--no-deps", "--no-index", path])
 
         install(wheel)
-        run(
+        installed_locuskit = run(
             [
                 python,
                 "-I",
@@ -154,8 +165,13 @@ def main() -> None:
                 "import importlib.util, pathlib, sys, kffractbias, locuskit\n"
                 "for package in (kffractbias, locuskit):\n"
                 "    assert pathlib.Path(package.__file__).is_relative_to(sys.prefix)\n"
-                "assert importlib.util.find_spec('matplotlib') is None",
-            ]
+                "assert importlib.util.find_spec('matplotlib') is None\n"
+                "print(pathlib.Path(locuskit.__file__).parent)",
+            ],
+            capture=True,
+        )
+        assert source_hash(Path(installed_locuskit)) == expected_locuskit, (
+            "Installed wheel locuskit sources differ from checkout"
         )
         for command, name in (
             ([python, "-I", "-m", "locuskit"], "LOCUSKIT"),
@@ -248,6 +264,7 @@ def main() -> None:
             "CONTRIBUTING.md",
             "CHANGELOG.md",
             "uv.lock",
+            "scripts/benchmark.py",
             "scripts/check.py",
             "scripts/check_distribution.py",
             "scripts/generate_example.py",
@@ -281,9 +298,11 @@ def main() -> None:
             "docs/troubleshooting.md",
         ):
             assert (extracted / path).is_file(), f"sdist missing {path}"
-        assert (
-            capture_source_metadata(extracted / "src" / "kffractbias")["python_source_sha256"]
-            == expected_source
+        assert source_hash(extracted / "src/kffractbias") == expected_source, (
+            "sdist kffractbias sources differ from checkout"
+        )
+        assert source_hash(extracted / "src/locuskit") == expected_locuskit, (
+            "sdist locuskit sources differ from checkout"
         )
         run(
             [

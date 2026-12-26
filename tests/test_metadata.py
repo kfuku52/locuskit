@@ -1,7 +1,11 @@
 import re
+import subprocess
+import sys
 import tomllib
 from importlib.metadata import distribution
 from pathlib import Path
+
+import pytest
 
 import kffractbias
 import locuskit
@@ -46,3 +50,16 @@ def test_compatibility_metadata_tracks_locuskit() -> None:
     for extra, requirements in shim["optional-dependencies"].items():
         assert extra in PROJECT["optional-dependencies"]
         assert requirements == [f"locuskit[{extra}]=={version}"]
+
+
+@pytest.mark.parametrize("flags", [("-O",), ()], ids=["-O", "PYTHONOPTIMIZE"])
+def test_distribution_check_requires_assertions(flags, monkeypatch) -> None:
+    if not flags:
+        monkeypatch.setenv("PYTHONOPTIMIZE", "1")
+    result = subprocess.run(
+        [sys.executable, *flags, ROOT / "scripts/check_distribution.py"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "require assertions" in result.stderr

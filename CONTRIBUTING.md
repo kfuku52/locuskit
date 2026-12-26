@@ -51,6 +51,11 @@ Verification tiers:
   To see skip reasons, use `uv run --no-sync python -m pytest -q -rs`.
 - **Distributions:** `uv run --no-sync python scripts/check.py --full` adds
   coverage (80% threshold), wheel/sdist builds, and isolated installation/tests.
+  The checker requires Python assertions. Run it without `-O` or `-OO` and
+  leave `PYTHONOPTIMIZE` unset. In both the installed wheel and the extracted
+  sdist, it compares the relative paths and bytes of every `.py` file in
+  `locuskit` and `kffractbias` against the checkout. The FractBias summary
+  fingerprint still covers only `kffractbias`.
   Before installing the optional metadata shim, the dependency-free wheel must
   run the [neighborhood quick start](README.md#try-a-gene-neighborhood) and the
   [minimal calculation](examples/minimal/README.md) through its installed
@@ -58,9 +63,10 @@ Verification tiers:
   validation counts. It checks versions, counts and retention values for
   both `locuskit fractbias` and `kffractbias`. After installing the shim, it
   repeats the calculation with `python -m kffractbias`. All three runs must
-  produce byte-identical gene and window TSVs. It checks the sdist's example files
-  (including the [plots tutorial](examples/plots/README.md)) and runs pytest
-  from the extracted sdist with the test and plot extras.
+  produce byte-identical gene and window TSVs. The sdist must include
+  `scripts/benchmark.py` and the example files (including the
+  [plots tutorial](examples/plots/README.md)). The check runs pytest from
+  the extracted sdist with the test and plot extras.
   The command writes `.coverage` and `dist/`. Isolated environments and example
   outputs use temporary directories. Build/setup can access package indexes
   unless the caches and offline configuration suffice.
