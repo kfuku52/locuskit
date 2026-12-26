@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Let parallel `neighbors-batch` runs start another family after each table
+  is written in manifest order, keeping the same `--jobs` limit.
 - Stream FractBias `report` mapping rows to reduce peak memory. Reject blank
   column names and malformed quoted fields. Report the source file and line
   for invalid manifest and mapping records, and identify both genes and

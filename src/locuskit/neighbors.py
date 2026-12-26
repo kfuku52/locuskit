@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
@@ -413,16 +413,22 @@ def build_batch(
             require_protein_match=require_protein_match,
         )
 
-        def write_results(
-            destinations: list[tuple[Path, Path]], results: Iterable[list[ContextRow]]
-        ) -> None:
-            for (focal_path, output), rows in zip(destinations, results, strict=True):
+        def write_results(results: Iterable[list[ContextRow]]) -> None:
+            for (focal_path, output), rows in zip(tasks, results, strict=True):
                 write_context(output, rows, [focal_path, *shared])
 
+        def parallel_results(pool: ThreadPoolExecutor) -> Iterator[list[ContextRow]]:
+            pending: deque[Future[list[ContextRow]]] = deque()
+            for mapping in mappings:
+                if len(pending) == jobs:
+                    # Refill only after write_results has published the oldest result.
+                    yield pending.popleft().result()
+                pending.append(pool.submit(compute, mapping))
+            while pending:
+                yield pending.popleft().result()
+
         if jobs == 1 or len(tasks) == 1:
-            write_results(tasks, map(compute, mappings))
+            write_results(map(compute, mappings))
         else:
             with ThreadPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
-                for first in range(0, len(tasks), jobs):
-                    stop = first + jobs
-                    write_results(tasks[first:stop], pool.map(compute, mappings[first:stop]))
+                write_results(parallel_results(pool))

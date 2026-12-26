@@ -4,11 +4,13 @@ import csv
 import gzip
 import os
 from pathlib import Path
+from threading import Event
 
 import pytest
 
+from locuskit import neighbors
 from locuskit.cli import main
-from locuskit.context import read_context
+from locuskit.context import read_context, write_context
 from locuskit.loci import read_focals
 from locuskit.tables import open_table, write_table
 
@@ -18,7 +20,7 @@ LEGACY = (
 )
 
 
-def _batch(directory: Path, outputs: list[str]) -> list[str]:
+def _batch(directory: Path, outputs: list[str], genes: str = "abc") -> list[str]:
     loci = directory / "loci.tsv"
     loci.write_text(
         "species_id\tassembly_id\tgene_id\tseqid\tstart\tend\tstrand\n"
@@ -26,7 +28,7 @@ def _batch(directory: Path, outputs: list[str]) -> list[str]:
     )
     manifest = directory / "jobs.tsv"
     rows = ["focal_tsv\tout_file\n"]
-    for gene, output in zip("abc", outputs, strict=True):
+    for gene, output in zip(genes, outputs, strict=True):
         (directory / f"{gene}.tsv").write_text(f"gene\tspecies\n{gene}\tA\n")
         rows.append(f"{gene}.tsv\t{output}\n")
     manifest.write_text("".join(rows))
@@ -195,7 +197,56 @@ def test_invalid_deflate_in_later_protein_input_preserves_output(tmp_path, capsy
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
-def test_batch_replace_failure_preserves_failed_and_later_tables(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_batch_refills_after_each_ordered_write(tmp_path, monkeypatch, capsys, fail_second):
+    outputs = [tmp_path / name for name in ("one.tsv", "two.tsv", "three.tsv.gz", "four.tsv")]
+    args = _batch(tmp_path, [p.name for p in outputs], genes="abcd")
+    assert main(args) == 0
+    expected = [p.read_bytes() for p in outputs]
+    for output in outputs:
+        output.write_bytes(b"prior")
+
+    third_done = Event()
+    submitted = []
+    written = []
+    compute = neighbors._family_context
+
+    class CheckedPool(neighbors.ThreadPoolExecutor):
+        def submit(self, fn, focals):
+            assert len(submitted) - len(written) < 2
+            submitted.append(next(iter(focals)))
+            future = super().submit(fn, focals)
+            if "c" in focals:
+                future.add_done_callback(lambda _: third_done.set())
+            return future
+
+    def hold_second(focals, **kwargs):
+        if "b" in focals:
+            assert third_done.wait(timeout=10), "third job blocked behind the second"
+            if fail_second:
+                raise ValueError("second family failed")
+        return compute(focals, **kwargs)
+
+    def record_write(path, rows, inputs):
+        write_context(path, rows, inputs)
+        written.append(path)
+
+    monkeypatch.setattr(neighbors, "ThreadPoolExecutor", CheckedPool)
+    monkeypatch.setattr(neighbors, "_family_context", hold_second)
+    monkeypatch.setattr(neighbors, "write_context", record_write)
+    assert main([*args, "--jobs", "2"]) == (2 if fail_second else 0)
+    if fail_second:
+        assert "second family failed" in capsys.readouterr().err
+        expected[1:] = [b"prior"] * 3
+    assert submitted == list("abc" if fail_second else "abcd")
+    assert written == (outputs[:1] if fail_second else outputs)
+    assert [p.read_bytes() for p in outputs] == expected
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_batch_replace_failure_preserves_failed_and_later_tables(
+    tmp_path, monkeypatch, capsys, jobs
+):
     outputs = [tmp_path / f"{i}.tsv" for i in range(3)]
     args = _batch(tmp_path, [p.name for p in outputs])
     for output in outputs:
@@ -209,7 +260,7 @@ def test_batch_replace_failure_preserves_failed_and_later_tables(tmp_path, monke
         replace(source, target)
 
     monkeypatch.setattr(os, "replace", fail_second)
-    assert main(args) == 2
+    assert main([*args, "--jobs", str(jobs)]) == 2
     assert "replace failed" in capsys.readouterr().err
     assert [r.focal_id for r in read_context(outputs[0])] == ["a", "a"]
     assert [p.read_bytes() for p in outputs[1:]] == [b"prior", b"prior"]

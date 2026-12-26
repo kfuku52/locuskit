@@ -98,7 +98,10 @@ If a later job fails, earlier completed tables remain available. The failed
 job and subsequent jobs keep their previous outputs, if any.
 Use `--jobs 2 --threads 1` to run up to two family searches at once.
 `--threads` applies to each DIAMOND search. The default processes one family
-at a time. Parallel results are written in manifest order.
+at a time. LOCUSKIT writes tables in manifest order. Families waiting to
+be written still count toward `--jobs`. With `--jobs 2`, the third family
+can start as soon as the first table is written, even if the second family
+is still running.
 
 The focal mapping uses gene and species as in aioi. The locus table has
 species_id, assembly_id, gene_id, seqid, start, end and strand. Existing
