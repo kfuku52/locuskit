@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -44,18 +45,40 @@ def output_paths(output_dir: Path, prefix: str) -> dict[str, Path]:
 
 
 def validate_separation(inputs: Mapping[str, Path], outputs: Mapping[str, Path]) -> None:
+    # Cache by supplied path only for this preflight. Look up destinations lazily
+    # so a later error cannot mask an earlier collision.
+    resolve_source = cache(resolve_input_file)
+
+    @cache
+    def resolved_output(path: Path) -> Path:
+        return path.resolve()
+
+    @cache
+    def output_stat(path: Path) -> os.stat_result | None:
+        try:
+            return path.stat()
+        except FileNotFoundError:
+            return None
+
     for input_label, input_path in inputs.items():
-        source = resolve_input_file(input_path)
+        source = resolve_source(input_path)
+        source_stat = None
         for output_label, output_path in outputs.items():
-            same = source == output_path.resolve()
-            try:
-                same = same or input_path.samefile(output_path)
-            except OSError:
-                pass
-            if same:
-                raise ValueError(
-                    f"Input {input_label!r} and output {output_label!r} refer to the same path: {input_path}"
-                )
+            if source != resolved_output(output_path):
+                # Match samefile() on the supplied paths, including hard links.
+                try:
+                    destination = output_stat(output_path)
+                    if destination is None:
+                        continue
+                    if source_stat is None:
+                        source_stat = input_path.stat()
+                except OSError:
+                    continue
+                if not os.path.samestat(source_stat, destination):
+                    continue
+            raise ValueError(
+                f"Input {input_label!r} and output {output_label!r} refer to the same path: {input_path}"
+            )
 
 
 def _inside_directory(path: Path, directory: Path) -> bool:

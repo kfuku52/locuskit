@@ -12,7 +12,13 @@ import pytest
 from kffractbias.analysis import AnalysisConfig, calculate_fractionation_bias, preflight_analysis
 from kffractbias.cli import main
 from kffractbias.io import read_bed
-from kffractbias.run import RecoveryRequired, analysis_run, commit_outputs, exclusive_output_lock
+from kffractbias.run import (
+    RecoveryRequired,
+    analysis_run,
+    commit_outputs,
+    exclusive_output_lock,
+    validate_separation,
+)
 
 
 def stem_at_limit(directory, suffix, start=""):
@@ -69,6 +75,29 @@ def test_input_parent_follows_directory_symlink_before_dotdot(tmp_path):
     summary = json.loads(result.summary_path.read_text())
     assert summary["inputs"]["target_bed"]["path"] == str(config.target_bed.resolve())
     assert result.genes_path.read_text().splitlines()[1:] == ["chr1\tt1\t1\tchrA\t1\tq1"]
+
+
+def test_separation_checks_resolved_output_before_its_parent_exists(tmp_path):
+    source = tmp_path / "reference.bed"
+    source.touch()
+    output = tmp_path / "future" / ".." / source.name
+    with pytest.raises(ValueError, match="Input 'reference' and output 'loci'"):
+        validate_separation({"reference": source}, {"loci": output})
+
+
+def test_separation_rechecks_links_and_reports_first_collision(tmp_path):
+    manifest = tmp_path / "manifest.tsv"
+    source = tmp_path / "reference.bed"
+    manifest.touch()
+    source.touch()
+    inputs = {"manifest": manifest, "first": source, "second": source}
+    outputs = {"loci": tmp_path / "loci.tsv", "windows": tmp_path / "windows.tsv"}
+    validate_separation(inputs, outputs)
+
+    outputs["loci"].hardlink_to(source)
+    outputs["windows"].symlink_to(source)
+    with pytest.raises(ValueError, match="Input 'first' and output 'loci'"):
+        validate_separation(inputs, outputs)
 
 
 def test_snapshot_rejects_invalid_traversal_even_for_a_known_label(tmp_path):
