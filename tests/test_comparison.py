@@ -449,12 +449,89 @@ def test_plot_configuration_file_is_captured_and_validated(tmp_path):
     config.write_text('{"font_files": null}')
     with pytest.raises(ValueError, match="font_files"):
         comparison_report(path, tmp_path / "out", plot_config_file=config)
-    config.write_text('{"representative_seqids":["chr1"],"width_pt":650,"height_pt":260}')
+    settings = {
+        "representative_seqids": ["chr1"],
+        "width_pt": "650",
+        "height_pt": "260.5",
+        "font_size": "8.5",
+        "dpi": "72",
+    }
+    config.write_text(json.dumps(settings))
     report = comparison_report(
         path, tmp_path / "out", window_size=3, minimum_anchors=2, trim=0, plot_config_file=config
     )
     assert report["inputs"]["plot_config"]["path"] == str(config)
+    assert settings.items() <= report["parameters"]["plot_config"].items()
     assert report["plot"]["representative_seqids"] == ["chr1"]
+    assert report["plot"]["figure_size_pt"] == [650, 260.5]
+    assert report["plot"]["font_size_pt"] == 8.5
+    from matplotlib.image import imread
+
+    assert imread(tmp_path / "out/comparison.normalised.png").shape[:2] == (260, 650)
+
+
+@pytest.mark.parametrize(
+    ("contents", "key"),
+    [
+        ('{"dpi":72,"dpi":90}', "Duplicate JSON key 'dpi'"),
+        ('{"series_colours":{"first":{},"first":{}}}', "Duplicate JSON key 'first'"),
+        (r'{"series_colours":{"first":{"A":"red","\u0041":"blue"}}}', "Duplicate JSON key 'A'"),
+        ("null", "object"),
+        ('{"widht_pt":600}', "widht_pt"),
+        ('{"font_size":true}', "font_size"),
+        ('{"width_pt":1e400}', "width_pt"),
+        ('{"height_pt":-Infinity}', "height_pt"),
+        ('{"dpi":72.5}', "dpi"),
+        ('{"series_alpha":NaN}', "series_alpha"),
+        ('{"font_files":["."]}', "font_files[0]"),
+        ('{"font_files":["missing.ttf"]}', "font_files[0]"),
+        (r'{"font_files":["bad\u0000path"]}', "font_files"),
+        ('{"series_colours":{"first":{"A":[]}}}', "series_colours['first']['A']"),
+        ('{"reference_seqids":[{}]}', "reference_seqids"),
+    ],
+)
+def test_report_cli_rejects_bad_plot_settings_without_replacing_results(
+    tmp_path, capsys, contents, key
+):
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    config = tmp_path / "style.json"
+    config.write_text(contents)
+    out = tmp_path / "report"
+    out.mkdir()
+    previous = {}
+    for suffix in ("loci.tsv", "report_windows.tsv", "report.json", "raw.png", "profiles_all.pdf"):
+        result = out / f"comparison.{suffix}"
+        previous[result] = f"previous {suffix}".encode()
+        result.write_bytes(previous[result])
+
+    args = [
+        "report",
+        "--manifest",
+        str(path),
+        "--output-dir",
+        str(out),
+        "--plot-config",
+        str(config),
+    ]
+    assert main(args) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert f"--plot-config {config.resolve()}" in captured.err
+    assert key in captured.err and "Traceback" not in captured.err
+    assert {p: p.read_bytes() for p in out.glob("comparison.*")} == previous
+    assert not list(out.glob(".comparison.staging-*"))
+
+
+def test_report_keeps_unrelated_plot_errors_distinct(tmp_path, monkeypatch):
+    def fail_render(*args, **kwargs):
+        raise ValueError("Unrelated rendering failure")
+
+    monkeypatch.setattr("kffractbias.comparison_plot.plot_comparison", fail_render)
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    config = tmp_path / "style.json"
+    config.write_text("{}")
+    with pytest.raises(ValueError, match="^Unrelated rendering failure$"):
+        comparison_report(path, tmp_path / "out", plot_config_file=config)
 
 
 def test_five_copies_are_normalised_by_five_with_zero_and_duplicate_hits(tmp_path):

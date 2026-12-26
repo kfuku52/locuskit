@@ -268,21 +268,68 @@ def test_graphical_legend_overrides_and_all_reference_scale(tmp_path, monkeypatc
         {"series_alpha": 0},
         {"series_alpha": float("nan")},
         {"series_alpha": True},
+        {"series_alpha": "0.5"},
+        {"font_size": True},
+        {"font_size": "nan"},
+        {"width_pt": True},
+        {"width_pt": 0},
+        {"width_pt": "inf"},
+        {"width_pt": 1e300},
+        {"height_pt": True},
+        {"height_pt": 0.001},
+        {"height_pt": {}},
+        {"font_files": "font.ttf"},
+        {"font_files": [None]},
         {"dpi": None},
+        {"dpi": True},
+        {"dpi": -72},
+        {"dpi": 72.5},
+        {"dpi": "72.5"},
+        {"dpi": float("inf")},
+        {"dpi": 10**400},
+        {"dpi": 10**100},
         {"reference_seqids": [["chr1"]]},
         {"representative_seqids": 1},
         {"total_colour": "bad colour"},
         {"total_colour": "none"},
         {"series_colours": []},
+        {"series_colours": {"a": ["red"]}},
         {"series_colours": {"missing_analysis": {}}},
         {"series_colours": {"a": {"missing_sequence": "red"}}},
         {"series_colours": {"a": {"q1": "#ff000080"}}},
     ],
 )
-def test_invalid_style_is_rejected(tmp_path, bad):
-    with pytest.raises(ValueError):
+def test_invalid_style_is_rejected(tmp_path, monkeypatch, bad):
+    def unexpected_figure(**kwargs):
+        pytest.fail("Invalid settings must be rejected before allocating a figure")
+
+    monkeypatch.setattr("kffractbias.plotting._figure", unexpected_figure)
+    with pytest.raises(ValueError, match=next(iter(bad))):
         draw(tmp_path, bad)
     assert not list((tmp_path / "plots").iterdir())
+
+
+@pytest.mark.parametrize("name", ["DejaVu Sans:unknown=bad", "dejavu sans"])
+def test_font_family_is_a_literal_name(tmp_path, monkeypatch, name):
+    from matplotlib import font_manager
+
+    def use_cached_fonts(self):
+        vars(self).update(vars(font_manager.fontManager))
+
+    monkeypatch.setattr(font_manager.FontManager, "__init__", use_cached_fonts)
+    with pytest.raises(ValueError, match="font_family"):
+        draw(tmp_path, {"font_family": name})
+
+
+def test_integral_float_dpi_and_tuple_sequence_order(tmp_path):
+    from matplotlib.image import imread
+
+    order = ("chr2", "chr1")
+    config = {"dpi": 72.0, "reference_seqids": order, "representative_seqids": ("chr2",)}
+    result = draw(tmp_path, config)
+    assert result["reference_seqids"] == order
+    assert result["representative_seqids"] == ("chr2",)
+    assert imread(tmp_path / "plots/raw.png").shape[:2] == (300, 650)
 
 
 def test_palette_is_anchored_to_input_labels_when_evidence_is_filtered(tmp_path):

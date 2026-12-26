@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reject duplicate JSON keys, boolean sizes, fractional DPI and nonfinite
+  settings in FractBias `report --plot-config`. Identify the configuration
+  file and offending key in diagnostics.
 - Reduce peak memory when building FractBias report loci by keeping only the
   segment details needed for each mode and releasing evidence as rows are built.
 - Reduce peak memory for shared and pairwise FractBias `report --no-plot`

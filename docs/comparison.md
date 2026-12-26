@@ -56,7 +56,24 @@ Missing windows leave gaps in the profiles. Copy traces also break at native
 segment or assignment changes. A dot marks an isolated estimate on either
 trace, including an estimated zero on the baseline.
 
-`--plot-config` accepts JSON keys `font_family`, `font_size`, `font_files`, `width_pt`, `height_pt`, `dpi`, `reference_seqids`, and `representative_seqids`. Defaults are DejaVu Sans, 8 pt, 518.4 pt wide, 180 pt per species, 300 dpi, and the first three reference sequences. `reference_seqids` explicitly orders displayed reference chromosomes and preserves empty chromosomes as not estimable. It must contain every observed window sequence and may only name sequences present in the reference BED. Font-file paths are relative to this JSON. Text bounds and resolved fonts are verified before publication.
+`--plot-config` takes a UTF-8 JSON object. Use each key only once per object,
+including analysis IDs and copy labels inside `series_colours`. Unknown keys
+and invalid settings stop the report and leave existing results in place.
+
+- `font_family` must match the font's exact name (default DejaVu Sans).
+  `font_files` is an optional array of nonempty font paths relative to the
+  JSON file.
+- `font_size` (8 pt), `width_pt` (518.4 pt) and `height_pt` (180 pt per species)
+  accept positive finite numbers or numeric strings. `dpi` (300) accepts a
+  positive whole number or an integer string. Booleans are invalid for all
+  four settings. Each dimension must span at least one pixel and fewer than
+  8,388,608 pixels in both the layout and the saved PNG.
+  Text bounds and resolved fonts are checked before publication.
+- `reference_seqids` orders the displayed reference sequences and preserves
+  empty chromosomes as not estimable. Include every sequence with windows
+  and use only IDs from the reference BED. `representative_seqids` selects
+  the profile panels from this order (default first three). Both arrays
+  must be nonempty and contain distinct strings.
 
 ### Publication styles and stable series colours
 
@@ -67,7 +84,7 @@ The plot configuration also accepts:
 | `palette` | `categorical` | `categorical` preserves the first ten category colours and extends without cycling; `pastel` mixes the category colours with white. |
 | `series_colours` | `{}` | Nested `analysis_id` → copy/sequence label → opaque Matplotlib colour string overrides. |
 | `total_colour` | `black` | Colour of the total trace. |
-| `series_alpha` | `0.85` | Individual trace opacity, greater than zero and at most one. |
+| `series_alpha` | `0.85` | Individual trace opacity as a JSON number greater than zero and at most one. |
 | `legend` | `text` | `text`, `graphical` (line samples), or `none`. |
 | `all_profiles_scale` | `normalised` | `normalised` divides totals by expected copies; `raw` uses the summed percentage in every all-reference PDF page. |
 

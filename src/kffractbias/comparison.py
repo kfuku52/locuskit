@@ -11,6 +11,7 @@ import json
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Set
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
@@ -507,6 +508,42 @@ def _write_report_tables(
     return windows, {"counts_per_analysis": counts} if pairwise else counts
 
 
+class _PlotConfigError(ValueError):
+    """A setting error, distinct from an input table or rendering failure."""
+
+
+@contextmanager
+def _plot_config_context(path: Path | None) -> Iterator[None]:
+    try:
+        yield
+    except _PlotConfigError as exc:
+        if path is None:
+            raise
+        raise ValueError(f"--plot-config {path}: {exc}") from exc
+
+
+def _plot_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # json.loads calls this for every object, including each series colour map.
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _font_files(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        raise _PlotConfigError("font_files must be a list of font paths")
+    paths = []
+    for i, name in enumerate(value):
+        path = str(name) if isinstance(name, (str, Path)) else ""
+        if not path.strip() or "\0" in path:
+            raise _PlotConfigError(f"font_files[{i}] must be a nonempty font path without NUL")
+        paths.append(path)
+    return paths
+
+
 def comparison_report(
     manifest: Path,
     output_dir: Path,
@@ -537,13 +574,15 @@ def comparison_report(
             raise ValueError("Specify a plot configuration object or file, not both")
         config_digest = sha256_file(plot_config_file)
         try:
-            plot_config = json.loads(plot_config_file.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            plot_config = json.loads(
+                plot_config_file.read_text(encoding="utf-8"), object_pairs_hook=_plot_object
+            )
+        except (ValueError, RecursionError) as exc:
             raise ValueError(
                 f"{exc} (check --plot-config {plot_config_file} for valid UTF-8 JSON)"
             ) from exc
         if not isinstance(plot_config, dict):
-            raise ValueError("Plot configuration must be an object")
+            raise ValueError(f"--plot-config {plot_config_file} must be a JSON object")
         sources["plot_config"] = plot_config_file.resolve()
     for item in items:
         for key in ["target_bed", "query_bed", "synteny_file", "mapping_file"]:
@@ -551,13 +590,17 @@ def comparison_report(
             if value is not None:
                 sources[item.analysis_id + ":" + key] = value
     config = dict(plot_config or {})
-    font_files = config.get("font_files", [])
-    if not isinstance(font_files, (list, tuple)) or not all(
-        isinstance(name, (str, Path)) and name for name in font_files
-    ):
-        raise ValueError("font_files must be a list of font paths")
     base = plot_config_file.parent if plot_config_file else Path.cwd()
-    font_sources = {f"font:{i}": (base / name).resolve() for i, name in enumerate(font_files)}
+    font_sources = {}
+    with _plot_config_context(plot_config_file):
+        for i, name in enumerate(_font_files(config.get("font_files", []))):
+            try:
+                path = (base / name).resolve(strict=True)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise _PlotConfigError(f"font_files[{i}]: {exc}") from exc
+            if not path.is_file():
+                raise _PlotConfigError(f"font_files[{i}] must be a regular file: {path}")
+            font_sources[f"font:{i}"] = path
     sources.update(font_sources)
     if plot_config_file is not None or "font_files" in config:
         config["font_files"] = [str(path) for path in font_sources.values()]
@@ -626,14 +669,15 @@ def comparison_report(
         if plot_config is not None:
             from .comparison_plot import plot_comparison
 
-            plot = plot_comparison(
-                captured_items,
-                windows,
-                commit_paths,
-                outputs,
-                {**config, "font_files": [str(frozen[label]) for label in font_sources]},
-                target_seqids=target_seqids,
-            )
+            with _plot_config_context(plot_config_file):
+                plot = plot_comparison(
+                    captured_items,
+                    windows,
+                    commit_paths,
+                    outputs,
+                    {**config, "font_files": [str(frozen[label]) for label in font_sources]},
+                    target_seqids=target_seqids,
+                )
             font_names = {str(frozen[label]): str(path) for label, path in font_sources.items()}
             plot["font_hashes"] = {
                 font_names.get(name, name): digest for name, digest in plot["font_hashes"].items()

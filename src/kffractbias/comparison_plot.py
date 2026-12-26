@@ -8,8 +8,49 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .comparison import ComparisonInput, table
+from .comparison import ComparisonInput, _font_files, _PlotConfigError, table
 from .io import natural_key, read_bed, sha256_file
+
+
+def _points(key: str, value: Any) -> float:
+    message = f"{key} must be a positive finite number"
+    try:
+        points = float(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise _PlotConfigError(message) from exc
+    if isinstance(value, bool) or not math.isfinite(points) or points <= 0:
+        raise _PlotConfigError(message)
+    return points
+
+
+def _dpi(value: Any) -> int:
+    message = "dpi must be a positive finite integer"
+    try:
+        dpi = int(value)
+        finite = math.isfinite(dpi)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise _PlotConfigError(message) from exc
+    if (
+        isinstance(value, bool)
+        or not finite
+        or dpi <= 0
+        or (not isinstance(value, str) and dpi != value)
+    ):
+        raise _PlotConfigError(message)
+    return dpi
+
+
+def _sequence_ids(key: str, value: Any) -> set[str]:
+    if (
+        not isinstance(value, (list, tuple))
+        or not value
+        or not all(isinstance(c, str) for c in value)
+    ):
+        raise _PlotConfigError(f"{key} must be a nonempty list of sequence IDs")
+    ids = set(value)
+    if len(ids) != len(value):
+        raise _PlotConfigError(f"{key} contains duplicate sequence IDs")
+    return ids
 
 
 def plot_comparison(
@@ -24,7 +65,7 @@ def plot_comparison(
     from .plotting import _figure, _plot_trace, _rank_ticks, preflight_plot
 
     preflight_plot()
-    from matplotlib import colormaps, font_manager, rc_context
+    from matplotlib import colormaps, font_manager, rc_context, rcParams
     from matplotlib.backends.backend_pdf import PdfPages
     from matplotlib.colors import to_hex, to_rgba
     from matplotlib.legend_handler import HandlerTuple
@@ -47,36 +88,53 @@ def plot_comparison(
         "legend",
         "all_profiles_scale",
     }
-    if set(config) - allowed:
-        raise ValueError("Unsupported comparison plot configuration")
+    for key in config:
+        if key not in allowed:
+            raise _PlotConfigError(f"Unsupported comparison plot key {key!r}")
     palette = config.get("palette", "categorical")
     legend = config.get("legend", "text")
     all_scale = config.get("all_profiles_scale", "normalised")
     if palette not in ("categorical", "pastel"):
-        raise ValueError("palette must be categorical or pastel")
+        raise _PlotConfigError("palette must be categorical or pastel")
     if legend not in ("text", "graphical", "none"):
-        raise ValueError("legend must be text, graphical or none")
+        raise _PlotConfigError("legend must be text, graphical or none")
     if all_scale not in ("normalised", "raw"):
-        raise ValueError("all_profiles_scale must be normalised or raw")
+        raise _PlotConfigError("all_profiles_scale must be normalised or raw")
     alpha = config.get("series_alpha", 0.85)
     if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 < alpha <= 1:
-        raise ValueError("series_alpha must be a finite number in (0, 1]")
+        raise _PlotConfigError("series_alpha must be a finite number in (0, 1]")
 
-    def colour(value: Any) -> str:
+    size = _points("font_size", config.get("font_size", 8))
+    width = _points("width_pt", config.get("width_pt", 518.4))
+    height = _points("height_pt", config.get("height_pt", 180 * len(items)))
+    dpi = _dpi(config.get("dpi", 300))
+    # Agg draws the layout at figure DPI and the PNG at the requested DPI.
+    for key, points in (("width_pt", width), ("height_pt", height)):
+        for resolution in (rcParams["figure.dpi"], dpi):
+            if not 1 <= points / 72 * resolution < 2**23:
+                raise _PlotConfigError(
+                    f"{key} and dpi must produce at least one pixel and fewer than 2^23 per axis"
+                )
+
+    def colour(key: str, value: Any) -> str:
         if not isinstance(value, str):
-            raise ValueError("Colours must be opaque Matplotlib colour strings")
+            raise _PlotConfigError(f"{key} must be an opaque Matplotlib colour string")
         try:
             rgba = to_rgba(value)
         except ValueError as exc:
-            raise ValueError(f"Invalid colour: {value}") from exc
+            raise _PlotConfigError(f"Invalid colour for {key}: {value!r}") from exc
         if rgba[3] != 1:
-            raise ValueError("Colours must be opaque; use series_alpha for transparency")
+            raise _PlotConfigError(f"{key} must be opaque. Use series_alpha for transparency")
         return str(to_hex(rgba))
 
-    total_colour = colour(config.get("total_colour", "black"))
+    total_colour = colour("total_colour", config.get("total_colour", "black"))
     overrides = config.get("series_colours", {})
-    if not isinstance(overrides, dict) or set(overrides) - {i.analysis_id for i in items}:
-        raise ValueError("series_colours must map known analysis IDs to colour objects")
+    if not isinstance(overrides, dict):
+        raise _PlotConfigError("series_colours must map analysis IDs to colour objects")
+    analysis_ids = {i.analysis_id for i in items}
+    for name in overrides:
+        if name not in analysis_ids:
+            raise _PlotConfigError(f"Unknown series_colours analysis ID {name!r}")
 
     def default_colour(index: int) -> str:
         # Preserve the first ten categorical colours, then extend without cycling.
@@ -103,13 +161,19 @@ def plot_comparison(
             }
         )
         requested = overrides.get(item.analysis_id, {})
-        if not isinstance(requested, dict) or set(requested) - labels:
-            raise ValueError("series_colours contains an unknown copy/sequence label")
+        key = f"series_colours[{item.analysis_id!r}]"
+        if not isinstance(requested, dict):
+            raise _PlotConfigError(f"{key} must map copy/sequence labels to colours")
+        for label in requested:
+            if label not in labels:
+                raise _PlotConfigError(f"Unknown copy/sequence label in {key}: {label!r}")
         observed_labels = {k.split(":", 1)[1] for r in rows for k in r["copy_percent"]}
         if observed_labels - labels:
             raise ValueError("Plotted copy labels are absent from comparison inputs")
         series_colours[item.analysis_id] = {
-            label: colour(requested[label]) if label in requested else default_colour(index)
+            label: colour(f"{key}[{label!r}]", requested[label])
+            if label in requested
+            else default_colour(index)
             for index, label in enumerate(sorted(labels, key=natural_key))
             if label in observed_labels or label in requested
         }
@@ -117,50 +181,36 @@ def plot_comparison(
     default_family = "DejaVu Sans"
     family = config.get("font_family", default_family)
     if not isinstance(family, str) or not family.strip():
-        raise ValueError("font_family must name a font")
-    try:
-        size = float(config.get("font_size", 8))
-        width = float(config.get("width_pt", 518.4))
-        height = float(config.get("height_pt", 180 * len(items)))
-        dpi = int(config.get("dpi", 300))
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError("Plot dimensions, DPI and font size must be positive and finite") from exc
-    if not all(math.isfinite(v) and v > 0 for v in [size, width, height, dpi]):
-        raise ValueError("Plot dimensions, DPI and font size must be positive and finite")
-    font_files = config.get("font_files", [])
+        raise _PlotConfigError("font_family must name a font")
+    font_files = _font_files(config.get("font_files", []))
     if family == default_family and not font_files:
         # Matplotlib already indexed its bundled fonts when it loaded the cache.
         selector = font_manager.fontManager
     else:
         selector = font_manager.FontManager()
-        for path in font_files:
-            selector.addfont(str(path))
-    selector.findfont(font_manager.FontProperties(family=family), fallback_to_default=False)
+        for i, font_path in enumerate(font_files):
+            try:
+                selector.addfont(font_path)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise _PlotConfigError(f"Cannot load font_files[{i}]") from exc
+    try:
+        # Passing a list keeps Matplotlib from parsing the name as a fontconfig pattern.
+        selector.findfont(font_manager.FontProperties(family=[family]), fallback_to_default=False)
+    except ValueError as exc:
+        raise _PlotConfigError(f"Cannot resolve font_family {family!r}") from exc
     observed = {r["target_seqid"] for profile in windows for r in profile}
     reference_counts = Counter(g.seqid for g in read_bed(items[0].target_bed))
     reference_names = set(reference_counts)
-    chromosomes = config.get(
-        "reference_seqids",
-        sorted(set(target_seqids) or observed or reference_names, key=natural_key),
-    )
-    if (
-        not isinstance(chromosomes, (tuple, list))
-        or not all(isinstance(c, str) for c in chromosomes)
-        or not chromosomes
-        or len(set(chromosomes)) != len(chromosomes)
-        or observed - set(chromosomes)
-        or set(chromosomes) - reference_names
-    ):
-        raise ValueError("Unknown, duplicate or incomplete reference sequence display order")
+    if "reference_seqids" in config:
+        chromosomes = config["reference_seqids"]
+    else:
+        chromosomes = sorted(set(target_seqids) or observed or reference_names, key=natural_key)
+    displayed = _sequence_ids("reference_seqids", chromosomes)
+    if observed - displayed or displayed - reference_names:
+        raise _PlotConfigError("reference_seqids must list known sequences and cover all windows")
     representatives = config.get("representative_seqids", chromosomes[:3])
-    if (
-        not isinstance(representatives, (tuple, list))
-        or not all(isinstance(c, str) for c in representatives)
-        or not representatives
-        or len(set(representatives)) != len(representatives)
-        or set(representatives) - set(chromosomes)
-    ):
-        raise ValueError("Unknown or duplicate representative reference sequences")
+    if _sequence_ids("representative_seqids", representatives) - displayed:
+        raise _PlotConfigError("representative_seqids must be a subset of reference_seqids")
     fonts: dict[str, str] = {}
 
     def finish(figure: Any) -> None:
@@ -193,8 +243,9 @@ def plot_comparison(
             if path is None:
                 raise ValueError("Figure resolved an unexpected font")
             if path not in fonts:
-                if font_manager.FontProperties(fname=path).get_name() != family:
-                    raise ValueError("Figure resolved an unexpected font")
+                resolved = font_manager.FontProperties(fname=path).get_name()
+                if resolved != family:
+                    raise _PlotConfigError(f"font_family {family!r} resolved to {resolved!r}")
                 fonts[path] = sha256_file(path)
             box = text.get_window_extent(renderer)
             if (
