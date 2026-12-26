@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Protect neighborhood and GeneGalleon inputs and existing outputs when paths
+  traverse missing directories or symbolic links. Reject non-regular output
+  files and report corrupt gzip streams as CLI errors.
 - Apply the inclusive callable-fraction threshold at its boundary, validate
   complete reference BEDs, and use captured inputs for comparison plots.
   Document assessed and unknown zeros in masked locus tables.

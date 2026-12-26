@@ -53,9 +53,10 @@ With `--hits_tsv`, the batch validates the shared hit file once and builds a
 temporary index. Each family forms groups using its own neighbors.
 With `--groups_tsv`, the batch reads the table once and keeps group sizes
 from the full table.
-LOCUSKIT rejects overlapping input and output paths and repeated
-outputs before writing. Each output is replaced atomically. If a later job
-fails, earlier completed tables remain available.
+Before writing any family table, LOCUSKIT checks all output paths against
+each other and every input, including the other families' focal tables.
+If a later job fails, earlier completed tables remain available. The failed
+job and subsequent jobs keep their previous outputs, if any.
 Use `--jobs 2 --threads 1` to run up to two family searches at once.
 `--threads` applies to each DIAMOND search. The default processes one family
 at a time. Parallel results are written in manifest order.
@@ -102,9 +103,17 @@ least one must match a FASTA identifier. Families with partial protein coverage
 keep their blank groups, and families with no annotated neighbors keep their
 annotation status.
 
-Plain UTF-8 TSV and gzip-compressed TSV are accepted. Named outputs replace
-previous outputs atomically after validation. Output paths may not alias
-inputs.
+Plain UTF-8 TSV and gzip-compressed TSV are accepted. For these commands and
+the GeneGalleon conversions below, choose a new filename or an existing
+regular file. LOCUSKIT rejects symbolic links as output files. An output
+must not refer to any input, including a GFF named in a genome manifest,
+even through a hard link, an alternative spelling on the same filesystem,
+or a path containing `..`.
+
+LOCUSKIT writes each result to a temporary file in the destination directory
+and replaces the named file atomically after validation and successful close.
+This applies to both plain and `.gz` outputs. Avoid concurrent changes to
+the input and output paths during a run.
 
 ## Shared context v1
 

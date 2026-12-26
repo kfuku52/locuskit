@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -152,7 +153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             import_legacy(args.in_file, args.out_file, args.focal_tsv)
         else:
             export_legacy(args.in_file, args.out_file)
-    except (OSError, ValueError, EOFError, csv.Error) as error:
+    except (OSError, ValueError, EOFError, csv.Error, zlib.error) as error:
         print(f"locuskit: {error}", file=sys.stderr)
         return 2
     return 0

@@ -8,6 +8,7 @@ import io
 import math
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -77,26 +78,69 @@ def read_table(
         yield from rows
 
 
+def file_identity(path: Path, *, output: bool = False) -> tuple[int, int] | None:
+    """Follow input links, but only allow a missing or regular output leaf."""
+    try:
+        info = path.stat(follow_symlinks=not output)
+    except FileNotFoundError:
+        if output:
+            return None
+        raise
+    if output and not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Invalid neighborhood output (expected a regular file): {path}")
+    return info.st_dev, info.st_ino
+
+
+def plan_output(path: Path) -> tuple[Path, list[Path]]:
+    """Locate the output without following its final name or creating directories."""
+    path = path.absolute()
+    if path.name in {"", ".."}:
+        raise ValueError(f"Invalid neighborhood output: {path}")
+    if path.parent.is_dir():
+        return path.parent.resolve(strict=True) / path.name, []
+
+    # For 'new/../file', stat of the full path misses an existing file until
+    # mkdir creates 'new'. Reserve that directory too when checking a batch.
+    missing: list[Path] = []
+    directory = Path(path.anchor)
+    for part in path.parent.parts[1:]:
+        if part == "..":
+            directory = directory.parent
+            continue
+        directory /= part
+        if directory.is_dir():
+            if directory.is_symlink():
+                directory = directory.resolve(strict=True)
+        elif directory.is_symlink() or directory.exists():
+            raise ValueError(f"Invalid neighborhood output directory: {directory}")
+        else:
+            missing.append(directory)
+    return directory / path.name, missing
+
+
 @contextmanager
 def staged_text(path: Path, inputs: Iterable[Path]) -> Iterator[TextIO]:
-    path = path.absolute()
-    for source in inputs:
-        if path.resolve() == source.resolve() or (
-            path.exists() and source.exists() and path.samefile(source)
-        ):
-            raise ValueError(f"Output would overwrite an input: {path}")
-    if path.is_symlink():
-        raise ValueError(f"Output is a symlink: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    sources = {file_identity(source) for source in inputs}
+    destination, missing = plan_output(path)
+    original = file_identity(destination, output=True)
+    if original in sources:
+        raise ValueError(f"Output would overwrite an input: {path}")
+    if missing:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        destination = path.parent.resolve(strict=True) / path.name
+    # A resolved parent keeps mkstemp's lexical handling of '..' from moving
+    # the temporary file outside the actual destination directory.
     descriptor, name = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=path.suffix
+        dir=destination.parent, prefix=".locuskit-", suffix=".gz" if path.suffix == ".gz" else ""
     )
-    os.close(descriptor)
     staged = Path(name)
     try:
+        os.close(descriptor)
         with open_output(staged) as stream:
             yield stream
-        os.replace(staged, path)
+        if file_identity(destination, output=True) != original:
+            raise ValueError(f"Neighborhood output changed while writing: {path}")
+        os.replace(staged, destination)
     finally:
         staged.unlink(missing_ok=True)
 

@@ -17,7 +17,7 @@ from .hits import GeneKey, GroupMap, groups_from_index, index_hits
 from .hits import groups_from_hits as groups_from_hits
 from .loci import Locus, read_focals, read_loci
 from .proteins import select_proteins as select_proteins
-from .tables import identifier, read_table
+from .tables import file_identity, identifier, plan_output, read_table
 
 PositionIndex = dict[GeneKey, tuple[list[Locus], int]]
 
@@ -281,39 +281,34 @@ def _family_context(
     return rows
 
 
-def _file_identity(path: Path) -> tuple[int, int] | None:
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return stat.st_dev, stat.st_ino
-
-
 def _check_batch_outputs(outputs: list[Path], inputs: list[Path]) -> None:
-    identities = {identity for path in inputs if (identity := _file_identity(path)) is not None}
+    identities = {file_identity(path) for path in inputs}
     with ExitStack() as stack:
         probes: dict[tuple[int, int], Path] = {}
-        for output in outputs:
-            resolved, identity = output.resolve(), _file_identity(output)
-            if output.is_symlink() or (identity is not None and not output.is_file()):
-                raise ValueError(f"Invalid neighborhood output: {output}")
-            if identity is not None:
-                if identity in identities:
-                    raise ValueError(
-                        f"Neighborhood output aliases another output or an input: {output}"
-                    )
-                identities.add(identity)
-                continue
+
+        def probe(path: Path) -> Path:
             # Ask the destination filesystem to compare names even if neither exists yet.
-            parent = next(p for p in resolved.parents if p.exists())
+            parent = next(p for p in path.parents if p.exists())
             stat = parent.stat()
             key = stat.st_dev, stat.st_ino
             if key not in probes:
                 probes[key] = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent)))
-            candidate = probes[key] / resolved.relative_to(parent)
+            return probes[key] / path.relative_to(parent)
+
+        for output in outputs:
             try:
-                candidate.parent.mkdir(parents=True, exist_ok=True)
-                candidate.touch(exist_ok=False)
+                destination, missing = plan_output(output)
+                for directory in missing:
+                    probe(directory).mkdir(exist_ok=True)
+                identity = file_identity(destination, output=True)
+                if identity is None:
+                    probe(destination).touch(exist_ok=False)
+                elif identity in identities:
+                    raise ValueError(
+                        f"Neighborhood output aliases another output or an input: {output}"
+                    )
+                else:
+                    identities.add(identity)
             except (FileExistsError, NotADirectoryError) as exc:
                 raise ValueError(f"Conflicting neighborhood output path: {output}") from exc
 
