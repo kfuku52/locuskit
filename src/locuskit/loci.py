@@ -9,7 +9,7 @@ from pathlib import Path
 from kffractbias.io import annotation_locus_order
 
 from .replicons import locus_span, read_replicons
-from .tables import identifier, integer, open_table, read_table, write_table
+from .tables import _open_numbered_table, identifier, integer, read_table, write_table
 
 LOCUS_COLUMNS = ("species_id", "assembly_id", "gene_id", "seqid", "start", "end", "strand")
 REPLICON_COLUMNS = ("topology", "length", "intervals")
@@ -30,15 +30,27 @@ class Locus:
 
 def read_focals(path: Path) -> dict[str, str]:
     focals: dict[str, str] = {}
-    for row in read_table(path, FOCAL_COLUMNS):
-        gene = identifier(row["gene"], "gene")
-        species = identifier(row["species"], "species")
-        if gene in focals:
-            raise ValueError(f"{path}: duplicate focal gene {gene!r}")
-        focals[gene] = species
+    with _open_numbered_table(path, FOCAL_COLUMNS) as (_, rows):
+        for line, row in rows:
+            try:
+                gene = identifier(row["gene"], "gene")
+                species = identifier(row["species"], "species")
+                if gene in focals:
+                    raise ValueError(f"duplicate focal gene {gene!r}")
+            except ValueError as error:
+                raise ValueError(f"{path}:{line}: {error}") from error
+            focals[gene] = species
     if not focals:
         raise ValueError(f"{path}: no focal genes")
     return focals
+
+
+def _locus_rows(path: Path) -> Iterator[tuple[int, dict[str, str]]]:
+    with _open_numbered_table(path, LOCUS_COLUMNS) as (header, rows):
+        extended = bool(set(REPLICON_COLUMNS).intersection(header))
+        if extended and not set(REPLICON_COLUMNS).issubset(header):
+            raise ValueError(f"{path}:1: incomplete replicon columns")
+        yield from rows
 
 
 def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
@@ -46,36 +58,33 @@ def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
     by_species: dict[str, tuple[str, str, str | set[str]]] = {}
     seqids: dict[str, str] = {}
     replicons: dict[tuple[str, str, str], tuple[str, int]] = {}
-    with open_table(path, LOCUS_COLUMNS) as (header, rows):
-        extended = bool(set(REPLICON_COLUMNS).intersection(header))
-        if extended and not set(REPLICON_COLUMNS).issubset(header):
-            raise ValueError(f"{path}: incomplete replicon columns")
-        for row in rows:
-            topology = row.get("topology", "linear")
+    for line, row in _locus_rows(path):
+        try:
+            topology = row.get("topology")
             length = None
-            if extended:
+            if topology is not None:
                 if topology not in {"linear", "circular"}:
-                    raise ValueError(f"{path}: invalid replicon columns")
+                    raise ValueError("invalid replicon columns")
                 length = integer(row["length"], "length", minimum=1)
                 pieces = [part.split("-") for part in row["intervals"].split(",")]
                 if any(len(piece) != 2 for piece in pieces):
-                    raise ValueError(f"{path}: invalid locus intervals")
+                    raise ValueError("invalid locus intervals")
                 parts = {
                     (integer(a, "start", minimum=1), integer(b, "end", minimum=1))
                     for a, b in pieces
                 }
                 if any(b > length for _, b in parts):
-                    raise ValueError(f"{path}: interval outside replicon")
+                    raise ValueError("interval outside replicon")
                 start, end, intervals = locus_span(parts, length, topology, row["strand"])
                 if (str(start), str(end), intervals) != (
                     row["start"],
                     row["end"],
                     row["intervals"],
                 ):
-                    raise ValueError(f"{path}: inconsistent locus span or interval order")
+                    raise ValueError("inconsistent locus span or interval order")
                 contig = row["species_id"], row["assembly_id"], row["seqid"]
                 if replicons.setdefault(contig, (topology, length)) != (topology, length):
-                    raise ValueError(f"{path}: inconsistent replicon metadata for {contig}")
+                    raise ValueError(f"inconsistent replicon metadata for {contig}")
             taxon = identifier(row["species_id"], "species_id")
             assembly = identifier(row["assembly_id"], "assembly_id")
             gene = identifier(row["gene_id"], "gene_id")
@@ -84,7 +93,7 @@ def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
             end = integer(row["end"], "end", minimum=1)
             strand = row["strand"]
             if start > end or strand not in {"+", "-", ".", "?"}:
-                raise ValueError(f"{path}: invalid coordinates or strand for {gene!r}")
+                raise ValueError(f"invalid coordinates or strand for {gene!r}")
 
             # Reuse species and assembly names, allocating a gene set only on a second row.
             previous = by_species.get(taxon)
@@ -96,17 +105,18 @@ def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
                     seen = {seen}
                     by_species[taxon] = taxon, expected, seen
                 if gene in seen:
-                    raise ValueError(f"{path}: duplicate locus {(taxon, gene)}")
+                    raise ValueError(f"duplicate locus {(taxon, gene)}")
                 if assembly != expected:
-                    raise ValueError(f"{path}: multiple assemblies for species {taxon!r}")
+                    raise ValueError(f"multiple assemblies for species {taxon!r}")
                 seen.add(gene)
                 assembly = expected
-            if species is None or taxon in species:
-                seqid = seqids.setdefault(seqid, seqid)
-                circular_length = length if topology == "circular" else None
-                loci.append(
-                    Locus(taxon, assembly, gene, seqid, start, end, strand, circular_length)
-                )
+        except ValueError as error:
+            raise ValueError(f"{path}:{line}: {error}") from error
+
+        if species is None or taxon in species:
+            seqid = seqids.setdefault(seqid, seqid)
+            circular_length = length if topology == "circular" else None
+            loci.append(Locus(taxon, assembly, gene, seqid, start, end, strand, circular_length))
     return loci
 
 

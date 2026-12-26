@@ -40,12 +40,20 @@ def open_output(path: Path) -> Iterator[TextIO]:
             yield stream
 
 
+def _tsv_rows(path: Path, stream: TextIO) -> Iterator[list[str]]:
+    reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None)
+    try:
+        yield from reader
+    except csv.Error as error:
+        raise csv.Error(f"{path}:{reader.line_num}: {error}") from error
+
+
 @contextmanager
-def open_table(
+def _open_numbered_table(
     path: Path, required: tuple[str, ...], *, exact: bool = False, alternate: tuple[str, ...] = ()
-) -> Iterator[tuple[tuple[str, ...], Iterator[dict[str, str]]]]:
+) -> Iterator[tuple[tuple[str, ...], Iterator[tuple[int, dict[str, str]]]]]:
     with open_text(path) as stream:
-        reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None)
+        reader = _tsv_rows(path, stream)
         header = next(reader, [])
         if (
             not header
@@ -54,9 +62,9 @@ def open_table(
             or not set(required).issubset(header)
             or (exact and tuple(header) != required and tuple(header) != alternate)
         ):
-            raise ValueError(f"{path}: invalid header, expected {', '.join(required)}")
+            raise ValueError(f"{path}:1: invalid header, expected {', '.join(required)}")
 
-        def rows() -> Iterator[dict[str, str]]:
+        def rows() -> Iterator[tuple[int, dict[str, str]]]:
             for line, row in enumerate(reader, 2):
                 if not row:
                     continue
@@ -66,9 +74,17 @@ def open_table(
                     )
                 if _CONTROL.search(" ".join(row)):
                     raise ValueError(f"{path}:{line}: control character in TSV field")
-                yield dict(zip(header, row, strict=True))
+                yield line, dict(zip(header, row, strict=True))
 
         yield tuple(header), rows()
+
+
+@contextmanager
+def open_table(
+    path: Path, required: tuple[str, ...], *, exact: bool = False, alternate: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], Iterator[dict[str, str]]]]:
+    with _open_numbered_table(path, required, exact=exact, alternate=alternate) as (header, rows):
+        yield header, (row for _, row in rows)
 
 
 def read_table(

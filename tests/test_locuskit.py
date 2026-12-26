@@ -7,7 +7,7 @@ import pytest
 from locuskit.cli import main
 from locuskit.context import COLUMNS, read_context, validate_context
 from locuskit.hits import groups_from_hits, groups_from_index, index_hits
-from locuskit.loci import Locus, read_loci
+from locuskit.loci import Locus, read_focals, read_loci
 from locuskit.neighbors import extract
 from locuskit.tables import write_table
 
@@ -40,6 +40,23 @@ def table(path: Path, text: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        ("bad gene\tA", "gene must be a nonempty identifier"),
+        ("a\tB", "duplicate focal gene 'a'"),
+        ("b", "expected 2 columns"),
+        ("b\tA\x00", "control character in TSV field"),
+    ],
+)
+def test_focal_error_after_blank_line(tmp_path, row, reason):
+    path = tmp_path / "focals.tsv.gz"
+    path.write_bytes(gzip.compress(f"gene\tspecies\r\na\tA\r\n\r\n{row}\r\n".encode()))
+    with pytest.raises(ValueError) as error:
+        read_focals(path)
+    assert str(error.value).startswith(f"{path}:4: {reason}")
+
+
 def test_read_loci_preserves_order_and_validates_excluded_species(tmp_path: Path) -> None:
     rows = (
         "species_id\tassembly_id\tgene_id\tseqid\tstart\tend\tstrand\n"
@@ -52,10 +69,13 @@ def test_read_loci_preserves_order_and_validates_excluded_species(tmp_path: Path
         ("B\tb\tshared\tother\t4\t6\t+", "duplicate locus"),
         ("B\tc\tother\tchr\t4\t6\t+", "multiple assemblies"),
         ("B\tb\tother\tchr\t6\t4\t+", "invalid coordinates"),
+        ("B\tb\tother\tbad id\t4\t6\t+", "seqid must be a nonempty identifier"),
+        ("B\tb\tother\tchr\t4\tx\t+", "end must be an integer"),
     ]:
-        table(path, rows + extra + "\n")
-        with pytest.raises(ValueError, match=error):
+        table(path, rows + "\n" + extra + "\n")
+        with pytest.raises(ValueError, match=error) as exc:
             read_loci(path, {"A"})
+        assert str(exc.value).startswith(f"{path}:6: ")
 
 
 @pytest.mark.parametrize("second_id", ["pep-a", "pep-b", "unmapped"])
@@ -190,8 +210,26 @@ def test_indexed_hits_match_single_file_for_subsets(tmp_path: Path) -> None:
 
 def test_index_hits_validates_unselected_rows_after_all_ids_seen(tmp_path: Path) -> None:
     hits = table(tmp_path / "hits.tsv", "a\tb\t0\nx\ty\tnan\n")
-    with pytest.raises(ValueError, match="hit evalue"):
+    with pytest.raises(ValueError, match="hit evalue") as error:
         index_hits(hits, tmp_path / "hits.sqlite", {"a", "b"}, 0.01)
+    assert str(error.value).startswith(f"{hits}:2: ")
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        ("bad id\tb\t0", "qseqid must be"),
+        ("a\t\t0", "sseqid must be"),
+        ("a\tb\tbad", "hit evalue must be"),
+        ("a\tb", "expected qseqid, sseqid and evalue"),
+    ],
+)
+def test_hit_error_after_blank_line(tmp_path, row, reason):
+    path = tmp_path / "hits.tsv.gz"
+    path.write_bytes(gzip.compress(f"a\tb\t0\r\n\r\n{row}".encode()))
+    with pytest.raises(ValueError) as error:
+        groups_from_hits(path, {("A", "a")}, 0.01)
+    assert str(error.value).startswith(f"{path}:3: {reason}")
 
 
 def test_require_protein_match_distinguishes_empty_and_unmatched_windows(

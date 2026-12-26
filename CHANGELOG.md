@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Report the input path and physical line number for invalid focal mappings,
+  loci and precomputed hits, including in gzip-compressed tables.
 - Stabilise FractBias `report` figure hashes on reruns in the same environment
   by omitting PDF and SVG timestamps and using repeatable SVG IDs by default.
 - Speed up FractBias `report` plots and reduce memory use for profiles with

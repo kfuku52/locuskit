@@ -1,5 +1,6 @@
-"""Named output safety for the neighborhood and interchange commands."""
+"""Input diagnostics and output safety for the neighborhood and interchange commands."""
 
+import csv
 import gzip
 import os
 from pathlib import Path
@@ -8,7 +9,8 @@ import pytest
 
 from locuskit.cli import main
 from locuskit.context import read_context
-from locuskit.tables import write_table
+from locuskit.loci import read_focals
+from locuskit.tables import open_table, write_table
 
 LEGACY = (
     "node_name\tspecies\tdirection\toffset\tneighbor_gene\tgroup_id\tgroup_size\n"
@@ -29,6 +31,43 @@ def _batch(directory: Path, outputs: list[str]) -> list[str]:
         rows.append(f"{gene}.tsv\t{output}\n")
     manifest.write_text("".join(rows))
     return ["neighbors-batch", "--manifest_tsv", str(manifest), "--loci_tsv", str(loci)]
+
+
+@pytest.mark.parametrize(
+    ("filename", "bad_row", "line", "reason"),
+    [
+        ("b.tsv", "x\tbad species", 4, "species must be a nonempty identifier"),
+        ("loci.tsv", "A\tx\tc\tchr\t0\t9\t+", 5, "start must be at least 1"),
+        ("hits.tsv", "x\ty\t-1", 3, "hit evalue must be a finite nonnegative E-value"),
+    ],
+)
+def test_batch_reports_physical_input_line(tmp_path, capsys, filename, bad_row, line, reason):
+    args = _batch(tmp_path, ["one.tsv", "two.tsv", "three.tsv"])
+    hits = tmp_path / "hits.tsv"
+    hits.write_text("a\tb\t0\n")
+    source = tmp_path / filename
+    source.write_text(f"{source.read_text()}\n{bad_row}\n", newline="\r\n")
+
+    assert main([*args, "--hits_tsv", str(hits)]) == 2
+    assert capsys.readouterr().err.startswith(f"locuskit: {source}:{line}: {reason}")
+    assert not (tmp_path / "one.tsv").exists()
+
+
+def test_oversized_focal_field_keeps_csv_error(tmp_path):
+    path = tmp_path / "focals.tsv"
+    path.write_text("gene\tspecies\n\n" + "g" * (csv.field_size_limit() + 1) + "\tA\n")
+    with pytest.raises(csv.Error, match="field larger") as error:
+        read_focals(path)
+    assert str(error.value).startswith(f"{path}:3: ")
+
+
+def test_open_table_leaves_consumer_errors_unchanged(tmp_path):
+    path = tmp_path / "focals.tsv"
+    path.write_text("gene\tspecies\na\tA\n")
+    with pytest.raises(ValueError, match="^consumer error$"):
+        with open_table(path, ("gene", "species")) as (_, rows):
+            next(rows)
+            raise ValueError("consumer error")
 
 
 @pytest.mark.parametrize(

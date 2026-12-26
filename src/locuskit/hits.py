@@ -23,12 +23,13 @@ def _read_hits(path: Path) -> Iterator[tuple[int, str, str, float]]:
             if len(fields) != 3:
                 raise ValueError(f"{path}:{line_number}: expected qseqid, sseqid and evalue")
             a, b, value = fields
-            yield (
-                line_number,
-                identifier(a, "qseqid"),
-                identifier(b, "sseqid"),
-                evalue(value, "hit evalue"),
-            )
+            try:
+                a = identifier(a, "qseqid")
+                b = identifier(b, "sseqid")
+                score = evalue(value, "hit evalue")
+            except ValueError as error:
+                raise ValueError(f"{path}:{line_number}: {error}") from error
+            yield line_number, a, b, score
 
 
 def _genes_by_id(source: Path, neighbors: set[GeneKey]) -> dict[str, GeneKey]:

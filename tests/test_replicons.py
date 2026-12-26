@@ -1,15 +1,16 @@
+import gzip
+
 import pytest
 
 from locuskit.cli import main
 from locuskit.context import read_context, validate_context
-from locuskit.loci import Locus
+from locuskit.loci import LOCUS_COLUMNS, REPLICON_COLUMNS, Locus, read_loci
 from locuskit.neighbors import extract
 from locuskit.replicons import locus_span
 
 
 def test_header_determines_version_even_without_a_circular_locus(tmp_path, capsys):
     from locuskit.context import CIRCULAR_COLUMNS, ContextRow
-    from locuskit.loci import LOCUS_COLUMNS, read_loci
     from locuskit.tables import write_table
 
     path = tmp_path / "context.tsv"
@@ -19,8 +20,33 @@ def test_header_determines_version_even_without_a_circular_locus(tmp_path, capsy
         assert main(["validate", "--in_file", str(path)]) == 0
         assert "context v2" in capsys.readouterr().out
     write_table(path, (*LOCUS_COLUMNS, "topology"), [], [])
-    with pytest.raises(ValueError, match="incomplete replicon columns"):
+    with pytest.raises(ValueError, match="incomplete replicon columns") as error:
         read_loci(path)
+    assert str(error.value).startswith(f"{path}:1: ")
+
+
+@pytest.mark.parametrize(
+    ("metadata", "reason"),
+    [
+        ("unknown\t10\t3-4", "invalid replicon columns"),
+        ("linear\t0\t3-4", "length must be at least 1"),
+        ("linear\t10\t3", "invalid locus intervals"),
+        ("linear\t10\tx-4", "start must be an integer"),
+        ("linear\t10\t4-3", "Interval 4-3 outside replicon"),
+        ("linear\t10\t3-11", "interval outside replicon"),
+        ("linear\t10\t3-5", "inconsistent locus span"),
+        ("linear\t11\t3-4", "inconsistent replicon metadata"),
+    ],
+)
+def test_extended_locus_reports_offending_line(tmp_path, metadata, reason):
+    path = tmp_path / "loci.tsv.gz"
+    header = "\t".join(LOCUS_COLUMNS + REPLICON_COLUMNS)
+    with gzip.open(path, "wt", newline="\r\n") as stream:
+        stream.write(f"{header}\nA\tx\ta\tc\t1\t2\t+\tlinear\t10\t1-2\n\n")
+        stream.write(f"A\tx\tb\tc\t3\t4\t+\t{metadata}\n")
+    with pytest.raises(ValueError) as error:
+        read_loci(path)
+    assert str(error.value).startswith(f"{path}:4: {reason}")
 
 
 def test_physical_copies_wrap_and_validate(tmp_path):
