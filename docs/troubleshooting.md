@@ -20,6 +20,7 @@ checkout separate from biological inputs and generated output directories.
 | Unknown or overlapping pairwise gene IDs | Keep IDs consistent across FASTA/GFF/BED/anchors and disjoint between genomes. |
 | No pairs remain after selection | Check sequence names and retained anchors. Selecting only unmatched sequences is an error even when unmatched output is requested. |
 | windows.tsv contains only its header | Compare the window size with analyzed gene counts after filtering. Only complete windows are produced. |
+| FractBias prints escapes such as `\u7d50` in result paths | If stdout cannot encode a character, FractBias escapes it for display only. File names and paths in the summary JSON remain unchanged. |
 | Missing chromosomes in the PNG | Open the PDF, which contains every page. PNG is only the first-page preview. |
 | Huge TSV files despite low memory usage | Output remains dense over analyzed genes and included query sequences. See [row-count formulas](methods.md). |
 

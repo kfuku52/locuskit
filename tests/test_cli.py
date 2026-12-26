@@ -1,10 +1,13 @@
 import gzip
+import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from documentation import MINIMAL_TUTORIAL, ROOT, example_arguments
 
 from kffractbias.cli import build_parser, main
 from kffractbias.comparison import comparison_report
@@ -81,6 +84,30 @@ def test_report_help(entry, prefix, capsys):
 def write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "utf-8"])
+def test_calculate_displays_result_paths(tmp_path, encoding):
+    output = tmp_path.resolve() / "結果 甲"
+    args = example_arguments(MINIMAL_TUTORIAL, "calculate")
+    args[args.index("--output-dir") + 1] = str(output)
+    run = subprocess.run(
+        [sys.executable, "-m", "kffractbias", *args],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONIOENCODING": encoding},
+        capture_output=True,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == (
+        f"genes\t{output}/minimal.genes.tsv\n"
+        f"windows\t{output}/minimal.windows.tsv\n"
+        f"summary\t{output}/minimal.summary.json\n"
+    ).encode(encoding, "backslashreplace")
+    summary = json.loads((output / "minimal.summary.json").read_text(encoding="utf-8"))
+    for key in ("genes", "windows"):
+        path = output / f"minimal.{key}.tsv"
+        assert summary["outputs"][key] == str(path)
+        assert summary["output_sha256"][key] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_calculate_reuses_self_anchors_without_alignment(tmp_path, capsys):

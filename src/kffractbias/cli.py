@@ -476,13 +476,21 @@ def _analysis_config(
 
 
 def _print_result(result: AnalysisResult) -> None:
-    print(f"genes\t{result.genes_path}")
-    print(f"windows\t{result.windows_path}")
-    print(f"summary\t{result.summary_path}")
-    if result.pdf_path:
-        print(f"plot_pdf\t{result.pdf_path}")
-    if result.png_path:
-        print(f"plot_png\t{result.png_path}")
+    for key, path in (
+        ("genes", result.genes_path),
+        ("windows", result.windows_path),
+        ("summary", result.summary_path),
+        ("plot_pdf", result.pdf_path),
+        ("plot_png", result.png_path),
+    ):
+        if path is None:
+            continue
+        try:
+            print(f"{key}\t{path}")
+        except UnicodeEncodeError:
+            encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+            display = str(path).encode(encoding, "backslashreplace").decode(encoding)
+            print(f"{key}\t{display}")
 
 
 def command_calculate(args: argparse.Namespace) -> int:
