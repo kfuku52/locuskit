@@ -10,12 +10,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .context import read_versioned_context
-from .legacy import export_legacy, import_legacy
-from .loci import extract_loci, read_focals
-from .neighbors import build_batch, build_context
-from .proteins import map_proteins
-from .tables import evalue
 
 _CONTEXT_INPUT = "LOCUSKIT context TSV (v1 or v2)"
 
@@ -193,10 +187,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(arguments)
     try:
         if args.command == "loci":
+            from .loci import extract_loci
+
             extract_loci(args.manifest_tsv, args.out_file, args.aliases_tsv, args.replicons_tsv)
         elif args.command == "map-proteins":
+            from .proteins import map_proteins
+
             map_proteins(args.protein_fasta, args.aliases_tsv, args.out_file)
         elif args.command in {"neighbors", "neighbors-batch"}:
+            from .neighbors import build_batch, build_context
+            from .tables import evalue
+
             cutoff = (
                 evalue(args.evalue_cutoff, "evalue_cutoff")
                 if args.evalue_cutoff is not None
@@ -227,6 +228,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     require_protein_match=args.require_protein_match,
                 )
         elif args.command == "validate":
+            from .context import read_versioned_context
+            from .loci import read_focals
+
             mapping = read_focals(args.focal_tsv) if args.focal_tsv else None
             version, rows = read_versioned_context(args.in_file, mapping)
             count = sum(row.record_type == "focal" for row in rows)
@@ -234,8 +238,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"LOCUSKIT context v{version}: {count} focal records, {len(rows) - count} neighbor records"
             )
         elif args.command == "import-legacy":
+            from .legacy import import_legacy
+
             import_legacy(args.in_file, args.out_file, args.focal_tsv)
         else:
+            from .legacy import export_legacy
+
             export_legacy(args.in_file, args.out_file)
     except (OSError, ValueError, EOFError, csv.Error, zlib.error) as error:
         print(f"locuskit: {error}", file=sys.stderr)

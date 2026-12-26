@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Speed up CLI help, version and `formats` by deferring analysis and
+  neighborhood imports. FractBias still captures source identity before
+  analysis starts.
 - Reject FractBias input paths that skip a missing directory or a regular
   file with `..`. Identify the manifest record and column for invalid report
   references and check manifest and plot configuration files before hashing.

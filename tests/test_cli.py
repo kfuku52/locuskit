@@ -1,5 +1,7 @@
 import gzip
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,56 @@ import pytest
 from kffractbias.cli import build_parser, main
 from kffractbias.comparison import comparison_report
 from locuskit.cli import main as locuskit_main
+
+
+def test_cli_startup_avoids_analysis_and_search(tmp_path):
+    # The test process already imported comparison and its source metadata.
+    manifest = tmp_path / "manifest.tsv"
+    manifest.touch()
+    script = """
+import sys
+
+def check_spawn(event, args):
+    if event == "subprocess.Popen":
+        raise AssertionError(args[1])
+
+sys.addaudithook(check_spawn)
+from locuskit import cli as locuskit
+from kffractbias import cli as fractbias
+
+locuskit.parser().parse_args(["validate", "--in_file", "context.tsv"])
+fractbias.build_parser().parse_args(["report", "--manifest", sys.argv[1], "--output-dir", "."])
+for entry, args in [
+    (locuskit.main, ["--help"]),
+    (locuskit.main, ["--version"]),
+    (locuskit.main, ["neighbors", "--help"]),
+    (locuskit.main, ["fractbias", "compare", "--help"]),
+    (fractbias.main, ["--help"]),
+    (fractbias.main, ["--version"]),
+]:
+    try:
+        entry(args)
+    except SystemExit as exc:
+        assert exc.code == 0
+    else:
+        raise AssertionError(args)
+assert fractbias.main(["version"]) == 0
+assert locuskit.main(["fractbias", "formats"]) == 0
+
+unexpected = {
+    "kffractbias.analysis", "kffractbias.provenance", "kffractbias.jcvi",
+    "kffractbias.comparison", "locuskit.neighbors", "locuskit.hits",
+} & sys.modules.keys()
+assert not unexpected, unexpected
+"""
+    subprocess.run([sys.executable, "-c", script, manifest], check=True, stdout=subprocess.DEVNULL)
+
+
+def test_compare_rejects_invalid_quota_during_parsing(capsys):
+    with pytest.raises(SystemExit) as caught:
+        build_parser().parse_args(["compare", "--quota", "0:1"])
+    assert caught.value.code == 2
+    assert "invalid validate_quota value" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("entry", "prefix"), [(main, []), (locuskit_main, ["fractbias"])])

@@ -9,23 +9,20 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
-from .analysis import (
-    AnalysisConfig,
-    AnalysisResult,
-    calculate_fractionation_bias,
-    preflight_analysis,
-)
-from .io import map_annotation, sha256_file, validate_disjoint_identifiers
-from .jcvi import (
-    PreparedGenome,
-    run_pairwise_synteny,
-    run_self_synteny,
-    validate_quota,
-)
-from .run import RunContext, analysis_run, validate_prefix
+
+if TYPE_CHECKING:
+    from .analysis import AnalysisConfig, AnalysisResult
+    from .jcvi import PreparedGenome, SyntenyRun, run_pairwise_synteny
+    from .run import RunContext
+else:
+    # Keep the CLI's patch point without importing JCVI for every command.
+    def run_pairwise_synteny(**kwargs: Any) -> SyntenyRun:
+        from . import jcvi
+
+        return jcvi.run_pairwise_synteny(**kwargs)
 
 
 def _resolve_path(value: str, *, require_file: bool) -> Path:
@@ -51,11 +48,20 @@ def _output_path(value: str) -> Path:
 
 
 def _prefix(value: str) -> str:
+    from .run import validate_prefix
+
     try:
         validate_prefix(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
     return value
+
+
+def validate_quota(value: str) -> str:
+    # argparse includes this function's name in invalid-quota errors.
+    from . import jcvi
+
+    return jcvi.validate_quota(value)
 
 
 def _positive_int(value: str) -> int:
@@ -438,6 +444,8 @@ def _analysis_config(
     metadata: dict[str, Any] | None = None,
     additional_inputs: dict[str, Path] | None = None,
 ) -> AnalysisConfig:
+    from .analysis import AnalysisConfig
+
     self_comparison = args.command == "selfcompare"
     return AnalysisConfig(
         synteny_path=synteny,
@@ -478,6 +486,8 @@ def _print_result(result: AnalysisResult) -> None:
 
 
 def command_calculate(args: argparse.Namespace) -> int:
+    from .analysis import calculate_fractionation_bias
+
     result = calculate_fractionation_bias(
         _analysis_config(
             args, synteny=args.synteny, target_bed=args.target_bed, query_bed=args.query_bed
@@ -500,6 +510,8 @@ def _check_feature_attribute_pairs(args: argparse.Namespace) -> None:
 def _before_alignment(
     args: argparse.Namespace, run: RunContext
 ) -> Callable[[PreparedGenome, PreparedGenome], None]:
+    from .analysis import preflight_analysis
+
     def check(target: PreparedGenome, query: PreparedGenome) -> None:
         with run.stage("preflight"):
             run.capture_inputs(
@@ -534,6 +546,10 @@ def _before_alignment(
 
 
 def command_compare(args: argparse.Namespace) -> int:
+    # Import analysis before opening the run so source identity predates alignment.
+    from .analysis import calculate_fractionation_bias
+    from .run import analysis_run
+
     _check_feature_attribute_pairs(args)
     if args.blast_task is not None and args.aligner != "blast":
         raise ValueError("--blast-task requires --aligner blast")
@@ -600,6 +616,11 @@ def command_compare(args: argparse.Namespace) -> int:
 
 
 def command_selfcompare(args: argparse.Namespace) -> int:
+    from .analysis import calculate_fractionation_bias
+    from .io import sha256_file
+    from .jcvi import run_self_synteny
+    from .run import analysis_run
+
     if args.screening == "quota" and args.depth is None:
         raise ValueError("Quota screening requires --depth")
     if args.screening == "none" and args.depth is not None:
@@ -688,6 +709,8 @@ def command_selfcompare(args: argparse.Namespace) -> int:
 
 
 def command_validate(args: argparse.Namespace) -> int:
+    from .io import map_annotation, validate_disjoint_identifiers
+
     _check_feature_attribute_pairs(args)
     mappings = {
         label: map_annotation(
