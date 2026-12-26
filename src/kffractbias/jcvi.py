@@ -81,7 +81,8 @@ def _aligner_version(aligner: str) -> str | None:
         output = subprocess.check_output(  # nosec B603
             (resolved, argument),
             stderr=subprocess.STDOUT,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError):

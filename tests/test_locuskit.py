@@ -1,4 +1,5 @@
 import gzip
+import os
 import subprocess
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from locuskit.cli import main
 from locuskit.context import COLUMNS, ContextRow, read_context, validate_context, write_context
 from locuskit.hits import groups_from_hits, groups_from_index, index_hits
 from locuskit.loci import Locus, read_focals, read_loci
-from locuskit.neighbors import extract
+from locuskit.neighbors import extract, groups_from_proteins
 from locuskit.tables import write_table
 
 
@@ -303,7 +304,7 @@ def test_neighborhood_batch_keeps_protein_searches_local(
 
     makedb = []
 
-    def diamond(command, *, capture_output, text, check):
+    def diamond(command, *, capture_output, encoding, errors, check):
         if command[1] == "makedb":
             makedb.append(Path(command[command.index("--in") + 1]).read_text())
         else:
@@ -568,12 +569,10 @@ def test_legacy_dispatch_and_program_label(capsys) -> None:
 def test_diamond_uses_only_requested_proteins_and_keeps_missing_neighbors(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from locuskit.neighbors import groups_from_proteins
-
     protein = table(tmp_path / "seq.fa", ">A other words\nMAGG\n>B\nMAGG\n>unused\nMAAS\n")
     calls = []
 
-    def diamond(command, *, capture_output, text, check):
+    def diamond(command, *, capture_output, encoding, errors, check):
         calls.append(command[1])
         if command[1] == "makedb":
             subset = Path(command[command.index("--in") + 1])
@@ -589,6 +588,35 @@ def test_diamond_uses_only_requested_proteins_and_keeps_missing_neighbors(
         ("y", "B"): ("SG000001", 2),
     }
     assert calls == ["makedb", "blastp"]
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [(1, "DIAMOND blastp failed: échec \ufffd"), (0, "hits.tsv: invalid UTF-8")],
+)
+def test_diamond_decodes_diagnostics_but_rejects_invalid_hits(
+    tmp_path, monkeypatch, status, message
+):
+    protein = table(tmp_path / "seq.fa", ">A\nMAGG\n>B\nMAAS\n")
+    stub = tmp_path / "diamond"
+    stub.write_text(
+        rf"""#!/usr/bin/env python3
+import sys
+from pathlib import Path
+
+sys.stdout.buffer.write(b"progress\xff")
+if sys.argv[1] == "blastp":
+    sys.stderr.buffer.write(b"\xc3\xa9chec \xff\n")
+    Path(sys.argv[sys.argv.index("--out") + 1]).write_bytes(b"A\tB\t0\xff\n")
+    sys.exit({status})
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    with pytest.raises(ValueError) as exc:
+        groups_from_proteins(protein, {("x", "A"), ("y", "B")}, 0.01, 1)
+    assert message in str(exc.value)
 
 
 def test_context_checks_genomic_direction_and_locus_identity(tmp_path: Path, capsys) -> None:

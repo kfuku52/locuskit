@@ -169,7 +169,9 @@ def groups_from_proteins(
                 ],
             ]
             for command in commands:
-                result = subprocess.run(command, capture_output=True, text=True, check=False)
+                result = subprocess.run(
+                    command, capture_output=True, encoding="utf-8", errors="replace", check=False
+                )
                 if result.returncode:
                     raise ValueError(f"DIAMOND {command[1]} failed: {result.stderr.strip()}")
         return groups_from_hits(hits, neighbors, cutoff, searched=selected)

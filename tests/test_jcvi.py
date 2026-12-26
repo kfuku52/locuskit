@@ -1,8 +1,9 @@
+import os
 from pathlib import Path
 
 import pytest
 
-from kffractbias.jcvi import run_pairwise_synteny, run_self_synteny
+from kffractbias.jcvi import _aligner_version, run_pairwise_synteny, run_self_synteny
 
 
 @pytest.fixture(autouse=True)
@@ -13,6 +14,28 @@ def no_external_tools(monkeypatch):
 def write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize(
+    ("aligner", "tool", "flag", "output", "status", "expected"),
+    [
+        ("last", "lastal", "--version", b"  lastal 123\nmore\n", 0, "lastal 123"),
+        ("blast", "blastn", "-version", b"blastn 2.\xff\nmore\n", 0, "blastn 2.\ufffd"),
+        ("last", "lastal", "--version", b" \n", 0, None),
+        ("blast", "blastn", "-version", b"failed\xff", 1, None),
+    ],
+)
+def test_aligner_version(tmp_path, monkeypatch, aligner, tool, flag, output, status, expected):
+    stub = write(
+        tmp_path / tool,
+        "#!/usr/bin/env python3\nimport sys\n"
+        f"assert sys.argv[1:] == [{flag!r}]\n"
+        f"sys.stderr.buffer.write({output!r})\n"
+        f"sys.exit({status})\n",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    assert _aligner_version(aligner) == expected
 
 
 def test_run_pairwise_synteny_rejects_overlapping_ids_before_external_command(

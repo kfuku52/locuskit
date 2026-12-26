@@ -1,8 +1,10 @@
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from kffractbias.provenance import capture_source_metadata
+from kffractbias.provenance import _git_state, capture_source_metadata
 
 
 def git(root, *args):
@@ -54,6 +56,26 @@ def test_source_identity_uses_the_package_checkout_not_cwd_or_git_environment(
     assert changed["git_commit"] == expected
     assert changed["git_dirty"] is True
     assert changed["python_source_sha256"] != metadata["python_source_sha256"]
+
+
+def test_git_preserves_filesystem_bytes_and_trailing_space(tmp_path, monkeypatch):
+    # Some filesystems cannot create these names. Supply Git's raw bytes directly.
+    root = os.fsencode(tmp_path) + b"/checkout-\xff "
+    package = Path(os.fsdecode(root)) / "src" / "kffractbias"
+
+    def output(command, **kwargs):
+        if "--show-toplevel" in command:
+            return root + b"\n"
+        if "ls-files" in command:
+            assert os.fsencode(command[-1]) == root + b"/src/kffractbias/__init__.py"
+            return b"__init__.py\n"
+        if "status" in command:
+            return b"?? untracked-\xfe\n"
+        assert command[-1] == "HEAD"
+        return b"abc123\n"
+
+    monkeypatch.setattr(subprocess, "check_output", output)
+    assert _git_state(package) == ("abc123", True)
 
 
 def test_untracked_package_does_not_claim_enclosing_repository_commit(tmp_path):

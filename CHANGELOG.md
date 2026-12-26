@@ -76,6 +76,7 @@ untagged development milestones, not published release artifacts. See the
   `--require_protein_match` to flag families with annotated neighbors but no
   matching FASTA IDs. Document the built-in DIAMOND hit limit and how to use
   [precomputed hits](docs/neighborhoods.md#generate-and-validate).
+- Report the failing DIAMOND step even when its output contains invalid UTF-8.
 - Let `neighbors-batch` run up to `--jobs` family searches concurrently and
   start another after each table is written in manifest order. Share locus
   tables, sorted contigs, staged proteins, hit tables and homology groups.
@@ -86,6 +87,7 @@ untagged development milestones, not published release artifacts. See the
 
 ### FractBias comparisons and self-synteny
 
+- Prevent invalid UTF-8 in LAST or BLAST version output from stopping a comparison.
 - Check dependencies and sequence selection early. Validate annotations
   without temporary BED/FASTA output. Collect mapped coordinates and parents
   in one scan to reduce memory. Resolve deep GFF chains without hitting

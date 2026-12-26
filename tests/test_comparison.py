@@ -48,7 +48,7 @@ def fixture(tmp_path: Path, name="first", missing=False):
 
 def manifest(tmp_path, items):
     path = tmp_path / "manifest.tsv"
-    with path.open("w", newline="") as f:
+    with path.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(
             f,
             fieldnames=[
@@ -536,7 +536,7 @@ def test_syntenic_denominator_is_intersection_and_does_not_cross_chromosomes(tmp
 
 
 def test_report_cli_and_hashed_tables(tmp_path):
-    item = fixture(tmp_path)
+    item = replace(fixture(tmp_path), species="Espèce β")
     path = manifest(tmp_path, [item])
     out = tmp_path / "output"
     assert (
@@ -558,7 +558,10 @@ def test_report_cli_and_hashed_tables(tmp_path):
         )
         == 0
     )
-    summary = json.loads((out / "comparison.report.json").read_text())
+    data = (out / "comparison.report.json").read_bytes()
+    summary = json.loads(data)
+    assert summary["analyses"][0]["species"] == item.species
+    assert data == (json.dumps(summary, indent=2, sort_keys=True) + "\n").encode("utf-8")
     assert summary["estimable_windows_per_analysis"] == 8
     assert summary["common_callable_loci"] == 12
     assert set(summary["output_sha256"]) == {"loci", "windows"}

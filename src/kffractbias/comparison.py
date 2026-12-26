@@ -823,6 +823,8 @@ def comparison_report(
             },
         }
         summary.update(counts)
-        stage[outputs["summary"]].write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+        stage[outputs["summary"]].write_text(
+            json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
         run.commit(commit_paths)
     return summary

@@ -39,22 +39,23 @@ def _git_state(package: Path) -> tuple[str | None, bool | None]:
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment["GIT_OPTIONAL_LOCKS"] = "0"
 
-    def git(*args: str) -> str:
+    def git(*args: str) -> bytes:
         return subprocess.check_output(  # nosec B603
             ("git", "-C", str(package), "--literal-pathspecs", *args),
             env=environment,
             stderr=subprocess.DEVNULL,
-            text=True,
             timeout=2,
-        ).strip()
+        )
 
     try:
-        root = Path(git("rev-parse", "--show-toplevel")).resolve()
+        # Only Git's final LF is a delimiter. Other whitespace can belong to the path.
+        root_bytes = git("rev-parse", "--show-toplevel").removesuffix(b"\n")
+        root = Path(os.fsdecode(root_bytes)).resolve()
         relative = package.relative_to(root) / "__init__.py"
         # A wheel in an untracked/ignored venv is not the enclosing repository.
         git("ls-files", "--error-unmatch", "--", str(root / relative))
-        commit = git("rev-parse", "--verify", "HEAD")
-        dirty = bool(git("status", "--porcelain=v1", "--untracked-files=normal"))
+        commit = git("rev-parse", "--verify", "HEAD").decode("ascii").strip()
+        dirty = bool(git("status", "--porcelain=v1", "--untracked-files=normal").strip())
         return commit, dirty
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, None
