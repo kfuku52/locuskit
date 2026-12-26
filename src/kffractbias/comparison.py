@@ -23,17 +23,59 @@ from .provenance import source_metadata
 from .run import analysis_run, validate_prefix
 
 
-def table(path: Path, required: set[str]) -> list[dict[str, str]]:
+def _table_rows(
+    path: Path, required: set[str], *, optional: set[str] | None = None
+) -> Iterator[tuple[int, dict[str, str]]]:
+    """Yield each data record with its first physical line. Allow extras unless specified."""
     with open_text(path) as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        if not reader.fieldnames or len(reader.fieldnames) != len(set(reader.fieldnames)):
-            raise ValueError(f"Missing or duplicate table headers: {path}")
-        if not required <= set(reader.fieldnames):
-            raise ValueError(f"Missing columns {sorted(required - set(reader.fieldnames))}: {path}")
-        rows = list(reader)
-    if not rows or any(None in row or any(v is None for v in row.values()) for row in rows):
-        raise ValueError(f"Empty or ragged table: {path}")
-    return rows
+        reader = csv.reader(handle, delimiter="\t", strict=True)
+
+        def record(line: int) -> list[str] | None:
+            try:
+                return next(reader, None)
+            except csv.Error as exc:
+                kind = "header" if line == 1 else "record"
+                reason = str(exc)
+                if reason == "unexpected end of data":
+                    reason += " (unclosed quoted field)"
+                raise ValueError(f"Invalid TSV {kind} at {path}:{line}: {reason}") from exc
+
+        header = record(1)
+        if not header:
+            raise ValueError(f"Missing table header at {path}:1")
+        names: set[str] = set()
+        for index, name in enumerate(header, 1):
+            if not name.strip():
+                raise ValueError(f"Empty header in column {index} at {path}:1")
+            if name in names:
+                raise ValueError(f"Duplicate header {name!r} at {path}:1")
+            names.add(name)
+        if missing := required - names:
+            raise ValueError(f"Missing columns {sorted(missing)} at {path}:1")
+        if optional is not None and (extra := names - required - optional):
+            raise ValueError(f"Unsupported comparison manifest columns {sorted(extra)} at {path}:1")
+
+        found = False
+        while True:
+            line = reader.line_num + 1
+            fields = record(line)
+            if fields is None:
+                break
+            if not fields:
+                continue
+            if len(fields) != len(header):
+                raise ValueError(
+                    f"Ragged table at {path}:{line}: expected {len(header)} columns, "
+                    f"got {len(fields)}"
+                )
+            found = True
+            yield line, dict(zip(header, fields, strict=True))
+        if not found:
+            raise ValueError(f"Empty table at {path}:1: no data rows after header")
+
+
+def table(path: Path, required: set[str]) -> list[dict[str, str]]:
+    return [row for _, row in _table_rows(path, required)]
 
 
 @dataclass(frozen=True)
@@ -56,26 +98,38 @@ def read_manifest(path: Path) -> list[ComparisonInput]:
         "query_bed",
         "synteny_file",
     }
-    rows = table(path, required)
-    if set(rows[0]) - required - {"mapping_file"}:
-        raise ValueError("Unsupported comparison manifest columns")
     result = []
     seen = set()
-    for row in rows:
+    for line, row in _table_rows(path, required, optional={"mapping_file"}):
         name = row["analysis_id"]
-        validate_prefix(name)
-        if name in seen or not row["species"].strip():
-            raise ValueError("Duplicate analysis ID or empty species")
+        try:
+            validate_prefix(name)
+        except ValueError as exc:
+            raise ValueError(f"Invalid analysis_id {name!r} at {path}:{line}: {exc}") from exc
+        if name in seen:
+            raise ValueError(f"Duplicate analysis_id {name!r} at {path}:{line}")
+        if not row["species"].strip():
+            raise ValueError(f"Empty species at {path}:{line}")
         seen.add(name)
-        copies = int(row["expected_copies"])
-        if copies < 1 or str(copies) != row["expected_copies"]:
-            raise ValueError("expected_copies must be a positive integer")
+        value = row["expected_copies"]
+        try:
+            copies = int(value)
+            if copies < 1 or str(copies) != value:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid expected_copies {value!r} at {path}:{line}: "
+                "expected a positive integer without leading zeros"
+            ) from exc
         paths = {}
         for key in ["target_bed", "query_bed", "synteny_file", "mapping_file"]:
             value = row.get(key, "")
-            paths[key] = (path.parent / value).resolve() if value else None
+            try:
+                paths[key] = (path.parent / value).resolve() if value else None
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError(f"Invalid {key} at {path}:{line}: {exc}") from exc
             if key != "mapping_file" and paths[key] is None:
-                raise ValueError(f"Missing {key}")
+                raise ValueError(f"Missing {key} at {path}:{line}")
         target, query, synteny = (paths[k] for k in ["target_bed", "query_bed", "synteny_file"])
         assert target is not None and query is not None and synteny is not None
         result.append(
@@ -110,42 +164,71 @@ def anchor_blocks(path: Path, target: Set[str], query: Set[str]) -> Iterator[lis
         yield block
 
 
+def _read_mapping(
+    item: ComparisonInput, query: dict[str, str], *, raw: bool
+) -> tuple[dict[str, tuple[str, str, str]], dict[str, set[str]]]:
+    """Return gene assignments and the validated copy labels for each group."""
+    path = item.mapping_file
+    if path is None:
+        if not raw:
+            raise ValueError("A copy mapping is required for callable profiles")
+        return {g: ("all", seqid, seqid) for g, seqid in query.items()}, {}
+
+    mapping: dict[str, tuple[str, str, str]] = {}
+    labels: dict[str, set[str]] = defaultdict(set)
+    first_lines: dict[str, int] = {}
+    for line, row in _table_rows(path, {"gene_id", "group_id", "copy", "segment_id"}):
+        gene, segment = row["gene_id"], row["segment_id"]
+        if gene not in query:
+            raise ValueError(f"Unknown mapping gene {gene!r} at {path}:{line}")
+        if gene in mapping:
+            raise ValueError(f"Duplicate mapping gene {gene!r} at {path}:{line}")
+        if not segment:
+            raise ValueError(f"Empty segment_id for {gene!r} at {path}:{line}")
+        for key in ("group_id", "copy"):
+            label = row[key]
+            if not label or any(c.isspace() or c in ":;|" for c in label):
+                raise ValueError(
+                    f"Invalid {key} label {label!r} at {path}:{line}: "
+                    "must be nonempty, without whitespace or :;|"
+                )
+        group, copy = row["group_id"], row["copy"]
+        mapping[gene] = (group, copy, segment)
+        first_lines.setdefault(group, line)
+        labels[group].add(copy)
+        if len(labels[group]) > item.expected_copies:
+            raise ValueError(
+                f"Unexpected copy {copy!r} in group {group!r} at {path}:{line}: "
+                f"expected_copies is {item.expected_copies}"
+            )
+    for group, copies in labels.items():
+        if len(copies) < item.expected_copies:
+            raise ValueError(
+                f"Group {group!r} at {path}:{first_lines[group]} has {len(copies)} "
+                f"distinct copy labels, expected_copies is {item.expected_copies}"
+            )
+    return mapping, labels
+
+
 def build_loci(
     item: ComparisonInput, *, minimum_anchors: int = 10, trim: int = 5, raw: bool = False
 ) -> tuple[tuple[Gene, ...], list[dict[str, Any]], dict[str, int]]:
     target = read_bed(item.target_bed)
     query = {g.gene_id: g.seqid for g in read_bed(item.query_bed)}
+    mapping, labels = _read_mapping(item, query, raw=raw)
     ranks = {}
     chromosomes: dict[str, list[str]] = defaultdict(list)
     for locus in target:
         ranks[locus.gene_id] = (locus.seqid, len(chromosomes[locus.seqid]))
         chromosomes[locus.seqid].append(locus.gene_id)
-    mapping = {}
-    labels: dict[str, set[str]] = defaultdict(set)
-    if item.mapping_file:
-        for row in table(item.mapping_file, {"gene_id", "group_id", "copy", "segment_id"}):
-            gene, group, copy, segment = (
-                row[k] for k in ["gene_id", "group_id", "copy", "segment_id"]
-            )
-            if gene not in query or gene in mapping or not segment:
-                raise ValueError("Unknown/duplicate mapping gene or empty segment")
-            if any(not s or any(c.isspace() or c in ":;|" for c in s) for s in [group, copy]):
-                raise ValueError("Group and copy labels must be nonempty, without whitespace/:;|")
-            mapping[gene] = (group, copy, segment)
-            labels[group].add(copy)
-        if any(len(v) != item.expected_copies for v in labels.values()):
-            raise ValueError("Every mapped group must contain expected_copies distinct labels")
-    elif raw:
-        mapping = {g: ("all", seqid, seqid) for g, seqid in query.items()}
-    else:
-        raise ValueError("A copy mapping is required for callable profiles")
+
     # Masked rows report interior segments and only need hit presence per copy.
     # Raw rows report hit segments and only need copy membership for callability.
     by_copy: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     by_segment: dict[str, dict[str, dict[str, set[str]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(set))
     )
-    segment_origins: dict[tuple[str, str, str], tuple[str, str]] = {}
+    segment_genes: dict[tuple[str, str, str], str] = {}
     anchors = unassigned = interiors = 0
     for block in anchor_blocks(item.synteny_file, ranks.keys(), query.keys()):
         buckets: dict[tuple[str, str, str, str], set[int]] = defaultdict(set)
@@ -154,12 +237,17 @@ def build_loci(
             if gene not in mapping:
                 unassigned += 1
                 continue
-            group, copy, segment = mapping[gene]
-            # Segment identifiers are scoped to a native query sequence.
-            origin = query[gene], segment
-            segment = ":".join(origin)
-            if segment_origins.setdefault((group, copy, segment), origin) != origin:
-                raise ValueError(f"Ambiguous sequence and segment identifier: {segment!r}")
+            group, copy, segment_id = mapping[gene]
+            seqid = query[gene]
+            segment = f"{seqid}:{segment_id}"
+            # With the same combined label, equal sequence IDs imply equal segment IDs.
+            other = segment_genes.setdefault((group, copy, segment), gene)
+            if query[other] != seqid:
+                raise ValueError(
+                    f"Ambiguous sequence and segment identifier {segment!r} in {item.mapping_file}: "
+                    f"{gene!r} maps to ({seqid!r}, {segment_id!r}) and "
+                    f"{other!r} maps to ({query[other]!r}, {mapping[other][2]!r})"
+                )
             chrom, rank = ranks[ref]
             if raw:
                 by_segment[ref][group][copy].add(segment)
@@ -184,7 +272,7 @@ def build_loci(
     if not anchors:
         raise ValueError("No JCVI anchors")
     mapped_query_genes, query_genes = len(mapping), len(query)
-    del mapping, query, segment_origins, chromosomes, block, buckets
+    del mapping, query, segment_genes, chromosomes, block, buckets
     loci: list[dict[str, Any]] = []
     for locus in target:
         ref = locus.gene_id

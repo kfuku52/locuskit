@@ -1,4 +1,5 @@
 import csv
+import gzip
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +12,8 @@ from kffractbias.comparison import (
     aligned_windows,
     build_loci,
     comparison_report,
+    read_manifest,
+    table,
 )
 
 
@@ -61,6 +64,143 @@ def manifest(tmp_path, items):
         for item in items:
             w.writerow(vars(item))
     return path
+
+
+def test_quoted_report_tables_preserve_names_fields_and_blank_lines(tmp_path):
+    item = fixture(tmp_path)
+    mapping = tmp_path / "copies.tsv.gz"
+    segment = 'part\t"one"\n\ncontinued'
+    header = ["segment_id", "copy", "gene_id", "group_id", "extra field"]
+    rows = [[segment, "A", "first1A0", "G", ""], ["two", "B", "first1B0", "G", " x "]]
+    with gzip.open(mapping, "wt", newline="") as stream:
+        writer = csv.writer(stream, delimiter="\t", quoting=csv.QUOTE_ALL)
+        writer.writerows([header, [], rows[0], [], rows[1]])
+    assert table(mapping, {"gene_id"}) == [dict(zip(header, row, strict=True)) for row in rows]
+
+    item = replace(item, analysis_id="test 1", species=' A\t"B"\nC ', mapping_file=mapping)
+    path = tmp_path / "manifest.tsv.gz"
+    with gzip.open(path, "wt", newline="") as stream:
+        writer = csv.writer(stream, delimiter="\t", quoting=csv.QUOTE_ALL)
+        writer.writerow(vars(item))
+        writer.writerow(v.name if isinstance(v, Path) else v for v in vars(item).values())
+    assert read_manifest(path) == [item]
+    _, loci, audit = build_loci(item, raw=True)
+    assert audit["mapped_query_genes"] == 2
+    assert loci[0]["segments"] == {"G:A": ["first_1_A:" + segment], "G:B": ["first_1_B:two"]}
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "reason"),
+    [
+        ("", 1, "Missing table header"),
+        ("a\t\nx\ty\n", 1, "Empty header"),
+        ('a\t"a"\nx\ty\n', 1, "Duplicate header"),
+        ("b\nx\n", 1, "Missing columns"),
+        ('"a"x\tb\nx\ty\n', 1, "Invalid TSV header"),
+        ("a\tb\n\n", 1, "no data rows"),
+        ('a\tb\n"x\ny"\tz\n\nshort\n', 5, "expected 2 columns, got 1"),
+        ('a\tb\n\n"x\ny"\tz\textra\n', 3, "expected 2 columns, got 3"),
+        ('a\tb\n\n"x"oops\ty\n', 3, "Invalid TSV record"),
+    ],
+)
+def test_table_errors_identify_record_start(tmp_path, text, line, reason):
+    path = tmp_path / "table.tsv"
+    path.write_text(text)
+    with pytest.raises(ValueError) as exc:
+        table(path, {"a"})
+    assert f"{path}:{line}" in str(exc.value) and reason in str(exc.value)
+
+
+def test_manifest_accepts_absent_or_empty_mapping_but_no_extra_columns(tmp_path):
+    item = replace(fixture(tmp_path), mapping_file=None)
+    path = manifest(tmp_path, [item])
+    assert read_manifest(path) == [item]
+    header, row = path.read_text().splitlines()
+    path.write_text(header.replace("mapping_file", "other") + "\n" + row + "\n")
+    with pytest.raises(ValueError) as exc:
+        read_manifest(path)
+    assert f"{path}:1" in str(exc.value) and "other" in str(exc.value)
+    path.write_text(header.removesuffix("\tmapping_file") + "\n" + row.removesuffix("\t") + "\n")
+    assert read_manifest(path) == [item]
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        ("b\tB\ttwo\tt\tq\ts", "expected_copies"),
+        ("b\tB\t02\tt\tq\ts", "expected_copies"),
+        ("b\tB\t0\tt\tq\ts", "expected_copies"),
+        ("a\tB\t2\tt\tq\ts", "Duplicate analysis_id"),
+        ("bad/id\tB\t2\tt\tq\ts", "Invalid analysis_id"),
+        ("b\t \t2\tt\tq\ts", "Empty species"),
+        ("b\tB\t2\tt\t\ts", "Missing query_bed"),
+    ],
+)
+def test_manifest_errors_after_multiline_species(tmp_path, row, reason):
+    path = tmp_path / "manifest.tsv"
+    path.write_text(
+        "analysis_id\tspecies\texpected_copies\ttarget_bed\tquery_bed\tsynteny_file\n"
+        'a\t"A\none"\t2\tt\tq\ts\n\n' + row + "\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        read_manifest(path)
+    assert f"{path}:5" in str(exc.value) and reason in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        ("other\tG\tA\ts", "Unknown mapping gene 'other'"),
+        ("first1A0\tG\tA\ts", "Duplicate mapping gene 'first1A0'"),
+        ("first1A1\tG\tA\t", "Empty segment_id"),
+        ("first1A1\tbad group\tA\ts", "Invalid group_id"),
+        ("first1A1\tG\tB:\ts", "Invalid copy"),
+        ("first1A1\tG\tB\ts", "expected_copies"),
+    ],
+)
+def test_mapping_errors_after_multiline_segment(tmp_path, row, reason):
+    item = replace(fixture(tmp_path), expected_copies=1)
+    # Validation should stop at the bad mapping before reading the ragged tail.
+    item.mapping_file.write_text(
+        'gene_id\tgroup_id\tcopy\tsegment_id\nfirst1A0\tG\tA\t"x\ny"\n\n' + row + "\nragged\n"
+    )
+    with pytest.raises(ValueError) as exc:
+        build_loci(item)
+    assert f"{item.mapping_file}:5" in str(exc.value) and reason in str(exc.value)
+
+
+def test_missing_copy_identifies_first_record_of_incomplete_group(tmp_path):
+    item = fixture(tmp_path)
+    item.mapping_file.write_text(
+        'gene_id\tgroup_id\tcopy\tsegment_id\nfirst1A0\tG1\tA\t"x\ny"\n\n'
+        "first2A0\tG2\tA\ts\nfirst1B0\tG1\tB\ts\nfirst2A1\tG2\tA\ts\n"
+    )
+    with pytest.raises(ValueError, match="expected_copies is 2") as exc:
+        build_loci(item)
+    assert f"Group 'G2' at {item.mapping_file}:5" in str(exc.value)
+
+
+def test_unclosed_mapping_quote_fails_rerun_with_original_path(tmp_path, capsys):
+    item = fixture(tmp_path)
+    path = manifest(tmp_path, [item])
+    out = tmp_path / "output"
+    args = ["report", "--manifest", str(path), "--output-dir", str(out), "--no-plot"]
+    args.extend(["--window-size", "3", "--minimum-anchors", "2", "--trim", "0"])
+    assert main(args) == 0
+    previous = {p: p.read_bytes() for p in out.glob("comparison.*")}
+    assert len(previous) == 3
+    capsys.readouterr()
+    # A permissive reader would swallow the last gene into the previous segment.
+    item.mapping_file.write_text(
+        "gene_id\tgroup_id\tcopy\tsegment_id\nfirst1A0\tG\tA\ts\n\n"
+        'first1B0\tG\tB\t"open\nfirst1B1\tG\tB\ts\n'
+    )
+    assert main(args) == 2
+    error = capsys.readouterr().err
+    assert f"{item.mapping_file}:4" in error and "unclosed quoted field" in error
+    assert ".staging-" not in error and "Traceback" not in error
+    assert {p: p.read_bytes() for p in out.glob("comparison.*")} == previous
+    assert not list(out.glob(".comparison.staging-*"))
 
 
 def test_counts_zero_retention_inside_a_callable_interior(tmp_path):
@@ -194,13 +334,19 @@ def test_reference_must_match_outside_selected_chromosomes(tmp_path):
     assert not (tmp_path / "out/comparison.report.json").exists()
 
 
-def test_distinct_native_segments_cannot_share_a_serialized_label(tmp_path):
+@pytest.mark.parametrize("separator", ["", "###\n"], ids=["same-block", "different-blocks"])
+def test_distinct_native_segments_cannot_share_a_serialized_label(tmp_path, separator):
     item = fixture(tmp_path)
     item.query_bed.write_text(item.query_bed.read_text() + "x:y\t0\t90\tq1\nx\t0\t90\tq2\n")
     item.mapping_file.write_text(item.mapping_file.read_text() + "q1\tG1\tA\tz\nq2\tG1\tA\ty:z\n")
-    item.synteny_file.write_text("###\nt1_0\tq1\n###\nt1_1\tq2\n")
-    with pytest.raises(ValueError, match="Ambiguous sequence and segment"):
-        build_loci(item)
+    item.synteny_file.write_text(f"###\nt1_0\tq1\n{separator}t1_1\tq2\n")
+    with pytest.raises(ValueError, match="Ambiguous sequence and segment") as exc:
+        comparison_report(manifest(tmp_path, [item]), tmp_path / "out")
+    error = str(exc.value)
+    assert str(item.mapping_file) in error and ".staging-" not in error
+    assert "'x:y:z'" in error
+    assert "'q1' maps to ('x:y', 'z')" in error
+    assert "'q2' maps to ('x', 'y:z')" in error
     item.mapping_file.write_text(item.mapping_file.read_text().replace("q2\tG1\tA", "q2\tG1\tB"))
     _, rows, _ = build_loci(item, raw=True)
     assert rows[0]["copies"] == {"G1:A": 1}
@@ -342,8 +488,10 @@ def test_invalid_inputs_preserve_existing_report(tmp_path, problem):
         path.write_text(path.read_text() + "extra\trow\n")
     else:
         path = out / "comparison.loci.tsv"
-    with pytest.raises((ValueError, OSError)):
+    with pytest.raises((ValueError, OSError)) as exc:
         comparison_report(path, out, window_size=3, minimum_anchors=2, trim=0)
+    if problem == "missing_copy":
+        assert f"{a.mapping_file}:2" in str(exc.value) and "G1" in str(exc.value)
     assert (out / "comparison.report.json").read_bytes() == previous
 
 

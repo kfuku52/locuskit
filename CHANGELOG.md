@@ -7,6 +7,10 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Stream FractBias `report` mapping rows to reduce peak memory. Reject blank
+  column names and malformed quoted fields. Report the source file and line
+  for invalid manifest and mapping records, and identify both genes and
+  their assignments when segment labels collide.
 - Reduce memory use for FractBias retention windows on long sequences and
   skip genes in gaps between windows when counting retained genes.
 - Report the input path and physical line number for invalid focal mappings,

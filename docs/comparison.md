@@ -7,12 +7,38 @@ kffractbias report --manifest comparisons.tsv --output-dir report --prefix compa
   --window-size 100 --step-size 1 --denominator all
 ```
 
-The TSV manifest has `analysis_id`, `species`, `expected_copies`, `target_bed`, `query_bed`, `synteny_file`, and `mapping_file`. Paths are relative to the manifest. IDs must be unique. Every target BED must contain identical genes, sequence identifiers, coordinates, strands and order.
+The TSV manifest has `analysis_id`, `species`, `expected_copies`, `target_bed`,
+`query_bed`, `synteny_file` and `mapping_file`. With `--raw-unmasked` you can
+omit `mapping_file` or leave it empty. No other manifest columns are allowed.
+Paths are relative to the manifest. Analysis IDs must be unique. Write
+`expected_copies` as a positive integer without leading zeros. Every target BED
+must contain identical genes, sequence identifiers, coordinates, strands and order.
 
-A mapping TSV has `gene_id`, `group_id`, `copy`, `segment_id`. Each local group must contain every expected copy label. Assignment must be independent of the measured retention outcome. Unassigned query genes are excluded and counted in the audit. Query sequences and contiguous assignment segments remain separate; no physical joining or genome-wide copy phasing is inferred.
+A mapping TSV requires `gene_id`, `group_id`, `copy` and `segment_id`. Extra
+named columns are allowed. Each gene must occur in the query BED and may be
+mapped only once. Each local group must contain every expected copy label.
+Assignment must be independent of the measured retention outcome. Unassigned
+query genes are excluded and counted in the audit. Query sequences and
+contiguous assignment segments remain separate. The report does not infer
+physical joining or genome-wide copy phasing.
+
+Both tables accept UTF-8 text and gzip files ending in `.gz`. Put the header
+first, in any column order. Use unique, nonblank column names and the same
+number of fields in every record. Empty lines between records are ignored.
+Double quotes can enclose fields containing tabs or newlines. Inside a quoted
+field, write a literal double quote twice, as in `"Species ""A"""`.
+
+The reader now rejects blank column names, unclosed quoted fields and stray
+text after a closing quote. Earlier versions could silently absorb later rows
+into an unclosed field. Header and record errors identify the original file
+and the first physical line of the record, counting blank lines and lines
+inside quoted fields. A missing copy label points to the group's first record.
 
 Within each group and copy, distinct sequence and segment pairs must have
-unique combined `sequence:segment` labels. Rename ambiguous segment IDs before running the report.
+unique combined `sequence:segment` labels. If two pairs produce the same label
+when the report processes anchors, the error names the mapping file, both
+genes and their sequence and segment pairs. Rename one of the segment IDs
+to make the labels distinct.
 
 Within each native JCVI block and assignment segment, at least 10 distinct reference anchors define a callable interior, trimmed by five reference-gene ranks at each end. A reference locus is callable only if exactly one local group has evidence for every expected copy. Missing or ambiguous groups remain unknown. Absence of an anchor inside a callable interior is zero detection. Fragment hits are combined by logical OR per local copy before summing.
 
