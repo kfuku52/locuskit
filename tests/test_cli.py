@@ -120,6 +120,35 @@ def test_calculate_reuses_self_anchors_without_alignment(tmp_path, capsys):
     assert "including commit and cleanup" in stderr
 
 
+def test_calculate_sequence_selectors_and_failed_rerun(tmp_path, capsys):
+    target = write(tmp_path / "target.bed", "chr1\t0\t3\tt1\n")
+    query = write(tmp_path / "query.bed", "q2\t0\t3\ta\nq3\t0\t3\tb\nq10\t0\t3\tc\nq11\t0\t3\td\n")
+    anchors = write(tmp_path / "pairs", "t1\ta\nt1\tb\n")
+    output = tmp_path / "out"
+    args = [
+        "calculate",
+        "--target-bed",
+        str(target),
+        "--query-bed",
+        str(query),
+        "--synteny",
+        str(anchors),
+        "--output-dir",
+        str(output),
+        "--no-plot",
+        "--exclude-seqid-regex",
+        "q3",
+    ]
+    selectors = ["--query-seqids", " , ", "--query-seqids", " q10, q3, ", "--query-seqids", "q2"]
+    assert main(args + selectors) == 0
+    summary = json.loads((output / "kffractbias.summary.json").read_text())
+    assert summary["parameters"]["query_seqids"] == ["q2", "q10"]
+    previous = {p: p.read_bytes() for p in output.glob("kffractbias.*")}
+    assert main(args + ["--query-seqids", "", "--query-seqids", " , "]) == 2
+    assert "Empty query sequence selection" in capsys.readouterr().err
+    assert {p: p.read_bytes() for p in previous} == previous
+
+
 def test_formats_cli(capsys):
     assert main(["formats"]) == 0
     output = capsys.readouterr().out

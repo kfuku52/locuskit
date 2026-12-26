@@ -7,6 +7,10 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reject FractBias `--target-seqids`, `--query-seqids` and `selfcompare --seqids`
+  lists containing only whitespace or commas. These could silently select all
+  sequences. The `report` CLI now trims whitespace around reference names and
+  lists unknown names in errors.
 - Speed up CLI help, version and `formats` by deferring analysis and
   neighborhood imports. FractBias still captures source identity before
   analysis starts.

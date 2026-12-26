@@ -18,6 +18,13 @@ Analysis IDs must be unique. Write
 `expected_copies` as a positive integer without leading zeros. Every target BED
 must contain identical genes, sequence identifiers, coordinates, strands and order.
 
+Omit `--target-seqids` to report all reference sequences. To select a subset,
+repeat the option or separate names with commas, as in
+`--target-seqids "chr1, chr2"`. The CLI trims whitespace around names and
+ignores empty entries. A supplied list must contain at least one name.
+Errors list the unknown reference names. In Python, `comparison_report` treats
+each element of `target_seqids` as one literal name. Use `()` for all sequences.
+
 A mapping TSV requires `gene_id`, `group_id`, `copy` and `segment_id`. Extra
 named columns are allowed. Each gene must occur in the query BED and may be
 mapped only once. Each local group must contain every expected copy label.

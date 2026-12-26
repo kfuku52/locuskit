@@ -25,14 +25,17 @@ significance test or reconstruct missing ancestral loci.
 **Sequence selection and denominators**
 
 `--target-seqids` and `--query-seqids` accept comma-separated lists and can be
-repeated. `selfcompare --seqids` selects the same set on both axes. Exclusion
-regexes apply to both axes, using a search anywhere in the sequence name.
-Exclusion wins even for explicitly requested names. Repeated sequence options
-form a union, not a replacement, and their order does not set output order.
-Unknown sequence names or an empty selected genome
-are errors. Selection controls profiling; comparison alignment still uses the
-prepared genome inputs, so selecting fewer sequences does not itself reduce
-the alignment workload.
+repeated. `selfcompare --seqids` selects the same set on both axes. Repeated
+values form a union and do not set output order. Surrounding whitespace and
+empty entries are ignored, but each supplied option must name at least one
+sequence across all its occurrences. Omit the option or use an empty tuple
+in `AnalysisConfig` to leave that axis unrestricted by name.
+
+Exclusion regexes search anywhere in the sequence name on both axes.
+Exclusion wins even for explicitly requested names. Unknown sequence names
+or an empty selected genome are errors. Selection controls profiling.
+Comparisons still align the full prepared genomes, so selecting fewer
+sequences does not reduce the alignment workload.
 
 `validate --pairwise` checks the selected identifiers for the same target/query
 disjointness required by `compare`. Without that flag, validation checks each

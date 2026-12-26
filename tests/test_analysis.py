@@ -116,6 +116,14 @@ def test_exact_sequence_filtering(tmp_path):
     assert {row["query_seqid"] for row in result.window_rows} == {"chrA"}
 
 
+@pytest.mark.parametrize("axis", ["target", "query"])
+def test_explicit_empty_sequence_selection(tmp_path, axis):
+    target, query, anchors = make_inputs(tmp_path)
+    config = AnalysisConfig(anchors, "jcvi", target, query, tmp_path / "out", make_plot=False)
+    with pytest.raises(ValueError, match=f"Empty {axis} sequence selection"):
+        calculate_fractionation_bias(replace(config, **{f"{axis}_seqids": ("", " ,\t,")}))
+
+
 def test_invalid_exclusion_regex_is_reported_as_value_error(tmp_path):
     target, query, anchors = make_inputs(tmp_path)
     with pytest.raises(ValueError, match="Invalid sequence exclusion regex"):

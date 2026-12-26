@@ -6,7 +6,7 @@ import platform
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from operator import itemgetter
@@ -90,10 +90,11 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
         handle.write("\n")
 
 
-def _parse_seqids(values: tuple[str, ...]) -> set[str]:
-    parsed: set[str] = set()
-    for value in values:
-        parsed.update(item.strip() for item in value.split(",") if item.strip())
+def _parse_seqids(values: Sequence[str], label: str) -> tuple[str, ...]:
+    names = (item.strip() for value in values for item in value.split(","))
+    parsed = tuple(name for name in names if name)
+    if values and not parsed:
+        raise ValueError(f"Empty {label} sequence selection: specify at least one identifier")
     return parsed
 
 
@@ -103,7 +104,7 @@ def _filter_genes(
     exclude_seqid_regex: str,
     label: str,
 ) -> tuple[Gene, ...]:
-    requested = _parse_seqids(requested_seqids)
+    requested = set(_parse_seqids(requested_seqids, label))
     available = {gene.seqid for gene in genes}
     missing = requested - available
     if missing:

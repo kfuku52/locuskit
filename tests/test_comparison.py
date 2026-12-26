@@ -396,6 +396,32 @@ def test_overlapping_windows_match_isolated_windows(independent):
         assert row == single[0][0]
 
 
+def test_report_cli_reference_selectors(tmp_path, capsys):
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    out = tmp_path / "out"
+    args = ["report", "--manifest", str(path), "--output-dir", str(out), "--no-plot"]
+    assert main(args + ["--target-seqids", " chr2, chr1 ", "--target-seqids", " chr2 "]) == 0
+    summary = json.loads((out / "comparison.report.json").read_text())
+    assert summary["parameters"]["target_seqids"] == ["chr2", "chr1", "chr2"]
+    previous = {p: p.read_bytes() for p in out.glob("comparison.*")}
+    assert main(args + ["--target-seqids", " ,\t, "]) == 2
+    assert "Empty reference sequence selection" in capsys.readouterr().err
+    assert main(args + ["--target-seqids", " chr10, chr1, chr3, chr10 "]) == 2
+    error = capsys.readouterr().err.rstrip()
+    assert error.endswith("Unknown requested reference sequences: chr3, chr10")
+    assert {p: p.read_bytes() for p in previous} == previous
+
+
+def test_report_api_treats_each_reference_as_one_identifier(tmp_path):
+    item = fixture(tmp_path)
+    item.target_bed.write_text(item.target_bed.read_text().replace("chr1", "chr1,chr2"))
+    path = manifest(tmp_path, [item])
+    report = comparison_report(path, tmp_path / "out", target_seqids=("chr1,chr2",))
+    assert report["reference_loci"] == 6
+    with pytest.raises(ValueError, match="Empty reference sequence identifier"):
+        comparison_report(path, tmp_path / "out", target_seqids=(" ",))
+
+
 def test_reference_must_match_outside_selected_chromosomes(tmp_path):
     a, b = fixture(tmp_path, "a"), fixture(tmp_path, "b")
     other = tmp_path / "other.bed"

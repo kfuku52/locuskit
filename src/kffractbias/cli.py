@@ -773,6 +773,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"kfFractBias {__version__}")
             return 0
         if args.command == "report":
+            from .analysis import _parse_seqids
             from .comparison import comparison_report
 
             config: dict[str, Any] | None = None if args.no_plot else {}
@@ -792,7 +793,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 minimum_anchors=args.minimum_anchors,
                 trim=args.trim,
                 raw=args.raw_unmasked,
-                target_seqids=tuple(s for v in args.target_seqids for s in v.split(",")),
+                target_seqids=_parse_seqids(args.target_seqids, "reference"),
                 plot_config=config,
                 plot_config_file=args.plot_config,
             )

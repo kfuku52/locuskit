@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .io import Gene, open_text, read_bed, resolve_input_file, sha256_file
+from .io import Gene, natural_key, open_text, read_bed, resolve_input_file, sha256_file
 from .provenance import source_metadata
 from .run import analysis_run, validate_prefix
 
@@ -656,6 +656,8 @@ def comparison_report(
         raise ValueError("comparison_scope must be shared or pairwise")
     if minimum_anchors < 1 or trim < 0:
         raise ValueError("Invalid callable-interior criteria")
+    if any(not name.strip() for name in target_seqids):
+        raise ValueError("Empty reference sequence identifier")
     resolve_input_file(manifest)
     manifest_digest = sha256_file(manifest)
     items = read_manifest(manifest)
@@ -733,8 +735,10 @@ def comparison_report(
                 raise ValueError("Reference BED coordinates differ across analyses")
             reference = genes
             if target_seqids:
-                if set(target_seqids) - {g.seqid for g in genes}:
-                    raise ValueError("Unknown requested reference sequence")
+                missing = set(target_seqids) - {g.seqid for g in genes}
+                if missing:
+                    names = ", ".join(sorted(missing, key=natural_key))
+                    raise ValueError(f"Unknown requested reference sequences: {names}")
                 loci = [r for r in loci if r["target_seqid"] in target_seqids]
             profiles.append(loci)
             audits.append({"analysis_id": item.analysis_id, **audit})

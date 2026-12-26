@@ -14,16 +14,43 @@ def test_blast_task_override_requires_blast(tmp_path, capsys):
     assert "--blast-task requires --aligner blast" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("extra", [["--target-seqids", "missing"], ["--query-seqids", "missing"]])
-def test_bad_sequence_selection_fails_before_alignment(tmp_path, monkeypatch, extra, capsys):
+def selfcompare_args(paths, output):
+    return [
+        "selfcompare",
+        "--cds",
+        str(paths["target_cds"]),
+        "--gff",
+        str(paths["target_gff"]),
+        "--depth",
+        "1",
+        "--output-dir",
+        str(output),
+        "--no-plot",
+    ]
+
+
+@pytest.mark.parametrize(
+    "option,value,error",
+    [
+        ("--target-seqids", "missing", "Unknown target sequence identifiers: missing"),
+        ("--query-seqids", "missing", "Unknown query sequence identifiers: missing"),
+        ("--target-seqids", "", "Empty target sequence selection"),
+        ("--query-seqids", " , ", "Empty query sequence selection"),
+        ("--seqids", ",,", "Empty target sequence selection"),
+    ],
+)
+def test_bad_sequence_selection_fails_before_alignment(
+    tmp_path, monkeypatch, option, value, error, capsys
+):
     def unexpected(*args, **kwargs):
         pytest.fail("external processing must not start")
 
     monkeypatch.setattr("kffractbias.jcvi._run_checked", unexpected)
     monkeypatch.setattr("kffractbias.jcvi.preflight_tools", unexpected)
     paths = compare_inputs(tmp_path)
-    assert main(compare_args(paths, tmp_path / "out") + extra) == 2
-    assert "sequence identifiers" in capsys.readouterr().err
+    arguments = selfcompare_args if option == "--seqids" else compare_args
+    assert main(arguments(paths, tmp_path / "out") + [option, value]) == 2
+    assert error in capsys.readouterr().err
 
 
 def test_plot_dependency_is_checked_before_alignment(tmp_path, monkeypatch):
@@ -78,18 +105,7 @@ def test_invalid_gff_is_rejected_before_alignment(tmp_path, monkeypatch, capsys,
     if command == "compare":
         args = compare_args(paths, output)
     elif command == "selfcompare":
-        args = [
-            command,
-            "--cds",
-            str(paths["target_cds"]),
-            "--gff",
-            str(paths["target_gff"]),
-            "--depth",
-            "1",
-            "--output-dir",
-            str(output),
-            "--no-plot",
-        ]
+        args = selfcompare_args(paths, output)
     else:
         args = [command]
         for label, path in paths.items():
