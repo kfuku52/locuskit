@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import re
 import shutil
@@ -88,9 +89,20 @@ def test_minimal_documented_command_produces_expected_retention(tmp_path, monkey
     monkeypatch.chdir(tmp_path)
     arguments = example_arguments(MINIMAL_TUTORIAL, "calculate")
     options = build_parser().parse_args(arguments)
+    # The verification example uses these fixed names.
+    assert options.output_dir == (tmp_path / "example-output").resolve()
+    assert options.prefix == "minimal"
     assert main(arguments) == 0
     output = options.output_dir
     summary = json.loads((output / f"{options.prefix}.summary.json").read_text())
+    assert summary["schema_version"] == 3
+    hashes = summary["output_sha256"]
+    for key in ("genes", "windows"):
+        path = output / f"{options.prefix}.{key}.tsv"
+        with path.open("rb") as handle:
+            assert hashlib.file_digest(handle, "sha256").hexdigest() == hashes[key], path
+    assert hashes["plot_pdf"] is None
+    assert hashes["plot_png"] is None
     assert summary["parameters"]["denominator"] == "all"
     assert summary["parameters"]["synteny_format"] == "jcvi"
     assert summary["counts"]["synteny_pair_count"] == 3

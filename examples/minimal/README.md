@@ -42,3 +42,34 @@ denominator and window definitions. Omitting `--window-size 2` uses the default
 A successful rerun with the same output directory and prefix replaces the
 earlier results. Choose another prefix to retain both runs. For CDS/GFF input,
 continue with the [annotation tutorial](../annotations/README.md).
+
+## Verify the TSV files
+
+After `calculate` finishes successfully, run this Python 3.11+ script from the
+repository root before reusing the prefix. It streams the bytes of both TSVs
+and compares their SHA-256 hashes with the summary. On a mismatch it names
+the file and exits with status 1. With `--no-plot`, the `plot_pdf` and
+`plot_png` hashes are `null`.
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+output = Path("example-output")
+with (output / "minimal.summary.json").open(encoding="utf-8") as handle:
+    summary = json.load(handle)
+if summary.get("schema_version") != 3:
+    raise SystemExit("Expected schema version 3 in minimal.summary.json")
+
+for key in ("genes", "windows"):
+    path = output / f"minimal.{key}.tsv"
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    if digest != summary["output_sha256"][key]:
+        raise SystemExit(f"SHA-256 mismatch for {path}")
+print("Both TSVs match minimal.summary.json.")
+```
+
+For a trusted local run, this checks only that the files agree with the
+summary. It cannot authenticate the summary or validate the scientific results.

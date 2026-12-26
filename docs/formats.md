@@ -326,7 +326,9 @@ directory recursively or detect every edit between checks. Another process
 can still change a path after it is checked. Publication installs the summary
 last and attempts rollback on ordinary failures. It is not an atomic multi-file
 transaction. Wait for completion and verify the summary hashes before using
-the results, especially after an interruption or power loss.
+the results, especially after an interruption or power loss. The minimal
+example shows how to [verify both TSV files](../examples/minimal/README.md#verify-the-tsv-files)
+against `output_sha256` with Python's standard library.
 
 **Copy-aware comparison reports**
 
