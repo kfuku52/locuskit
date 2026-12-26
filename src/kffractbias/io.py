@@ -473,15 +473,41 @@ def _mapped_gff_annotation(
     if require_match and not intervals:
         raise _no_annotation_match(observed_features, observed_attributes)
 
-    def roots(identifier: str, seen: frozenset[str] = frozenset()) -> set[str]:
-        # GTF gene_id and transcript_id occupy separate namespaces.
-        if identifier in explicit_loci:
-            return {identifier}
-        if identifier in seen:
-            raise ValueError(f"Cyclic GFF parent relationship for {identifier!r} in {gff_path}")
-        if not parents.get(identifier):
-            return {identifier}
-        return set().union(*(roots(parent, seen | {identifier}) for parent in parents[identifier]))
+    root_by_parent: dict[str, str] = {}
+
+    def resolve_locus(identifier: str, starts: set[str]) -> str:
+        resolved: set[str] = set()
+        active: set[str] = set()
+        finished: set[str] = set()
+        stack: list[tuple[str | None, Iterator[str]]] = [(None, iter(starts))]
+        while stack:
+            node, links = stack[-1]
+            parent = next(links, None)
+            if parent is None:
+                stack.pop()
+                if node is not None:
+                    active.remove(node)
+                    finished.add(node)
+            elif parent in explicit_loci or parent not in parents:
+                # GTF gene_id and transcript_id occupy separate namespaces.
+                resolved.add(parent)
+            elif parent in root_by_parent:
+                resolved.add(root_by_parent[parent])
+            elif parent in active:
+                raise ValueError(f"Cyclic GFF parent relationship for {parent!r} in {gff_path}")
+            elif parent not in finished:
+                active.add(parent)
+                stack.append((parent, iter(parents[parent])))
+
+        if len(resolved) != 1:
+            raise ValueError(
+                f"GFF identifier {identifier!r} maps to multiple gene loci: {', '.join(sorted(resolved))}"
+            )
+        # A unique root for the entire walk is also the root of every visited parent.
+        locus = resolved.pop()
+        for parent_id in finished:
+            root_by_parent[parent_id] = locus
+        return locus
 
     loci: dict[str, str] = {}
     unresolved = 0
@@ -491,12 +517,7 @@ def _mapped_gff_annotation(
             unresolved += 1
             loci[identifier] = identifier
             continue
-        resolved = set().union(*(roots(parent) for parent in root_candidates))
-        if len(resolved) != 1:
-            raise ValueError(
-                f"GFF identifier {identifier!r} maps to multiple gene loci: {', '.join(sorted(resolved))}"
-            )
-        locus = next(iter(resolved))
+        locus = resolve_locus(identifier, root_candidates)
         loci[identifier] = locus
         if locus not in known_loci:
             unresolved += 1

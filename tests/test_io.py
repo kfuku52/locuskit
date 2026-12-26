@@ -113,6 +113,64 @@ def test_explicit_mapping_resolves_parents_declared_after_cds(tmp_path):
     assert mapping.unresolved_locus_count == 0
 
 
+def test_gff_parent_chain_beyond_default_recursion_limit(tmp_path):
+    depth = 1_000
+    links = "".join(
+        f"chr1\tt\tregion\t1\t9\t.\t+\t.\tID=p{i};Parent=p{i + 1}\n" for i in range(depth)
+    )
+    gff = write(
+        tmp_path / "deep.gff3",
+        "chr1\tt\tCDS\t2\t7\t.\t+\t0\tID=c;Parent=p0\n"
+        + links
+        + f"chr1\tt\tgene\t1\t9\t.\t+\t.\tID=p{depth}\n",
+    )
+    mapping = annotation_to_genes(gff, {"c"}, feature="CDS", attribute="ID")
+    assert mapping.genes == (Gene("chr1", 1, 7, "c", "+"),)
+    assert mapping.locus_by_id == {"c": f"p{depth}"}
+    assert mapping.unresolved_locus_count == 0
+
+
+def test_gff_parent_cycle_only_fails_when_reachable(tmp_path):
+    gff = write(
+        tmp_path / "cycle.gff3",
+        "chr1\tt\tCDS\t1\t3\t.\t+\t0\tID=ok;Parent=g\n"
+        "chr1\tt\tCDS\t4\t6\t.\t+\t0\tID=bad;Parent=a\n"
+        "chr1\tt\tregion\t1\t6\t.\t+\t.\tID=a;Parent=g,h,b\n"
+        "chr1\tt\tregion\t1\t6\t.\t+\t.\tID=b;Parent=a\n",
+    )
+    assert annotation_to_genes(gff, {"ok"}).locus_by_id == {"ok": "g"}
+    with pytest.raises(ValueError) as caught:
+        annotation_to_genes(gff, {"bad"})
+    assert str(caught.value) == f"Cyclic GFF parent relationship for 'a' in {gff}"
+
+
+def test_gff_shared_parents_count_unresolved_per_identifier(tmp_path):
+    gff = write(
+        tmp_path / "shared.gff3",
+        "chr1\tt\tCDS\t1\t3\t.\t+\t0\tID=c1;Parent=a,b\n"
+        "chr1\tt\tCDS\t4\t6\t.\t+\t0\tID=c2;Parent=shared\n"
+        "chr1\tt\tCDS\t7\t9\t.\t+\t0\tID=c3\n"
+        "chr1\tt\tregion\t1\t3\t.\t+\t.\tID=a;Parent=shared\n"
+        "chr1\tt\tregion\t1\t3\t.\t+\t.\tID=b;Parent=shared\n"
+        "chr1\tt\tregion\t1\t6\t.\t+\t.\tID=shared;Parent=missing\n",
+    )
+    mapping = annotation_to_genes(gff, {"c1", "c2", "c3"})
+    assert mapping.locus_by_id == {"c1": "missing", "c2": "missing", "c3": "c3"}
+    assert mapping.unresolved_locus_count == 3
+
+
+def test_gff_parent_ambiguity_lists_all_distinct_roots(tmp_path):
+    gff = write(
+        tmp_path / "ambiguous.gff3",
+        "chr1\tt\tCDS\t1\t3\t.\t+\t0\tID=c;Parent=a,b\n"
+        "chr1\tt\tregion\t1\t3\t.\t+\t.\tID=a;Parent=g2,g1\n"
+        "chr1\tt\tregion\t1\t3\t.\t+\t.\tID=b;Parent=g10,g2\n",
+    )
+    with pytest.raises(ValueError) as caught:
+        annotation_to_genes(gff, {"c"})
+    assert str(caught.value) == "GFF identifier 'c' maps to multiple gene loci: g1, g10, g2"
+
+
 def test_full_annotation_locus_order_includes_unsequenced_and_gene_only_loci(tmp_path):
     gff = write(
         tmp_path / "all.gff3",
