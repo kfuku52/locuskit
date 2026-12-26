@@ -2,6 +2,8 @@ import csv
 import json
 import re
 import shutil
+import xml.etree.ElementTree as ET
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -15,6 +17,7 @@ from documentation import (
     cli_commands,
     example_arguments,
     generate_annotation_inputs,
+    prepare_plot_example,
 )
 
 from kffractbias.cli import build_parser, main
@@ -132,3 +135,86 @@ def test_annotation_generator_and_documented_validation(tmp_path, monkeypatch, c
         assert result[label]["selected_gene_count"] == count
         assert result[label]["collapsed_isoform_count"] == 0
         assert result[label]["unresolved_locus_count"] == 0
+
+
+PLOT_STYLE = {"legend": "graphical", "height_pt": 420, "font_size": 9, "dpi": 180}
+
+
+def read_tsv(path):
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+def test_plot_tutorial_inputs(tmp_path):
+    prepare_plot_example(tmp_path)
+    inputs = tmp_path / "inputs"
+    # Count the documented rank pairs directly, without running either analysis.
+    anchors = (inputs / "query-a.anchors").read_text().splitlines()
+    pairs = {tuple(line.split()[:2]) for line in anchors if not line.startswith("#")}
+    for copy, count in (("A", 35), ("B", 15)):
+        window = {(f"ref_chr1_{i}", f"query-a_chr1{copy}_{i}") for i in range(6, 46)}
+        assert len(pairs & window) == count
+    manifest = read_tsv(inputs / "comparisons.tsv")
+    copies = {r["analysis_id"]: int(r["expected_copies"]) for r in manifest}
+    assert copies == {"query-a": 2, "query-b": 2}
+    assert json.loads((tmp_path / "style.json").read_text()) == PLOT_STYLE
+
+
+@pytest.mark.skipif(find_spec("matplotlib") is None, reason="plot tutorial requires matplotlib")
+def test_plot_tutorial_figures(tmp_path, monkeypatch):
+    from matplotlib.image import imread
+
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "results"
+    for args in prepare_plot_example(tmp_path):
+        options = build_parser().parse_args(args)
+        assert options.output_dir == output
+        paths = (v for v in vars(options).values() if isinstance(v, Path))
+        assert all(path.is_relative_to(tmp_path) for path in paths)
+        assert main(args) == 0
+
+    retention = json.loads((output / "retention.summary.json").read_text())
+    assert retention["plot"]["pdf_pages"] == 1
+    assert len(read_tsv(output / "retention.genes.tsv")) == 640
+    rows = read_tsv(output / "retention.windows.tsv")
+    assert len(rows) == 114
+    assert {
+        r["query_seqid"]: (int(r["retained_count"]), float(r["retention_percent"]))
+        for r in rows
+        if (r["target_seqid"], r["start_rank"], r["end_rank"]) == ("chr1", "6", "45")
+    } == {"chr1A": (35, 87.5), "chr1B": (15, 37.5)}
+
+    summary = json.loads((output / "shared-reference.report.json").read_text())
+    assert summary["parameters"]["comparison_scope"] == "shared"
+    assert PLOT_STYLE.items() <= summary["parameters"]["plot_config"].items()
+    assert summary["plot"]["reference_seqids"] == ["chr1", "chr2"]
+    assert summary["plot"]["all_reference_pages"] == 2
+    assert summary["plot"]["all_profiles_scale"] == "normalised"
+    assert len(read_tsv(output / "shared-reference.loci.tsv")) == 1280
+    rows = read_tsv(output / "shared-reference.report_windows.tsv")
+    assert len(rows) == 228
+    windows = {
+        (r["start_rank"], r["end_rank"]): r
+        for r in rows
+        if r["analysis_id"] == "query-a" and r["target_seqid"] == "chr1"
+    }
+    edge = windows["1", "40"]
+    assert edge["status"] == "insufficient_common_callable"
+    assert edge["common_callable_genes"] == "35"
+    assert edge["total_percent"] == edge["normalised_percent"] == ""
+    window = windows["6", "45"]
+    assert window["status"] == "estimated" and window["common_callable_genes"] == "40"
+    assert window["retained_copies"] == "50"
+    assert float(window["total_percent"]) == 125
+    assert float(window["normalised_percent"]) == 62.5
+
+    previews = ("retention.plot", "shared-reference.raw", "shared-reference.normalised")
+    for name in previews:
+        pixels = imread(output / f"{name}.png")
+        assert (pixels != pixels[0, 0]).any()
+    for name in (*previews, "shared-reference.profiles_all"):
+        pdf = (output / f"{name}.pdf").read_bytes()
+        assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
+    for view, label in (("raw", "Total"), ("normalised", "Total / expected copies")):
+        svg = ET.parse(output / f"shared-reference.{view}.svg")
+        assert {"Query A", "Query B", label} <= set(svg.getroot().itertext())

@@ -11,6 +11,7 @@ from markdown_it import MarkdownIt
 ROOT = Path(__file__).resolve().parents[1]
 ANNOTATION_TUTORIAL = ROOT / "examples" / "annotations" / "README.md"
 MINIMAL_TUTORIAL = ROOT / "examples" / "minimal" / "README.md"
+PLOT_TUTORIAL = ROOT / "examples" / "plots" / "README.md"
 MARKDOWN = MarkdownIt("commonmark")
 DOCUMENTS = sorted(
     [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *(ROOT / "examples").rglob("*.md")]
@@ -80,3 +81,21 @@ def generate_annotation_inputs(work):
         capture_output=True,
         text=True,
     )
+
+
+def prepare_plot_example(work):
+    """Substitute pytest's directory for mktemp and use the literal printf payload."""
+    setup, generate, calculate, style, report = (cmd.argv for cmd in shell_commands(PLOT_TUTORIAL))
+    assert setup == ("work=$(mktemp", "-d)")
+    generator = "scripts/generate_plot_example.py"
+    assert generate == ("python", generator, "--output-dir", "$work/inputs")
+    assert calculate[:2] == ("kffractbias", "calculate")
+    assert style[:2] == ("printf", r"%s\n") and style[3:] == (">", "$work/style.json")
+    assert report[:2] == ("kffractbias", "report")
+
+    def expand(args):
+        return [arg.replace("$work/", f"{work}/") for arg in args]
+
+    subprocess.run([sys.executable, ROOT / generator, *expand(generate[2:])], cwd=work, check=True)
+    (work / "style.json").write_text(style[2] + "\n", encoding="utf-8")
+    return expand(calculate[1:]), expand(report[1:])

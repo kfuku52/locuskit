@@ -19,18 +19,25 @@ Run from the repository root. Read the relevant diff and
    ```
 
    `tests/documentation.py` discovers root, docs, and examples Markdown.
-   It parses CLI examples without requiring placeholder input files. The
-   execution tests in `tests/test_documentation.py` copy/generate synthetic
-   inputs under pytest temporary directories, run the neighborhood quick start
-   and FractBias calculate/validate, and assert neighborhood, retention and mapping counts. Do not run the tutorial shell commands
-   in the checkout as a substitute: their named output directories can persist
-   or overwrite earlier results.
+   It parses CLI examples without requiring placeholder input files.
+   `tests/test_documentation.py` runs the neighborhood quick start, minimal
+   calculation and annotation validation in pytest temporary directories.
+   For the [plots tutorial](../../../examples/plots/README.md), it runs the
+   synthetic generator and checks the anchors, manifest and literal JSON style
+   without requiring Matplotlib. Confirm `test_plot_tutorial_figures` ran with
+   Matplotlib. It executes `calculate` and `report`, checks the example window
+   and coverage gap in the TSVs, and inspects PNG pixels, SVG labels and PDF
+   headers and end markers. The report JSON supplies the all-reference page count.
+   A skip leaves rendering unverified. Avoid running the shell commands in
+   the checkout, since named output directories can persist or be overwritten.
 3. Review the coverage boundary. Shell fences must be bash/sh/shell/console.
    The parser checks recognized CLI invocations, not arbitrary shell programs;
    internal-link checks do not fetch external URLs. Hidden `.agents` Markdown
    is not discovered. Inspect its links manually when editing this skill.
-   For compare/selfcompare, aligner, or plot changes, select the additional
-   tests from CONTRIBUTING. Do not interpret parsed examples as executed
+   For plot or report changes, also run `tests/test_plotting.py`,
+   `tests/test_comparison.py` and `tests/test_comparison_plot.py` with the
+   plot or all extra. For compare/selfcompare or aligner changes, select the
+   additional tests from CONTRIBUTING. Do not interpret parsed examples as executed
    alignments. Avoid weakening assertions to accommodate a regression.
 4. Once edits are complete, run the standard check from CONTRIBUTING before
    push. No need to repeat a check already passed on the final diff.

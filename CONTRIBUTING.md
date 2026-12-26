@@ -38,7 +38,7 @@ the standard `scripts/check.py` check is still required before push.
 | BED/FASTA/GFF/synteny parsing or isoform selection | `tests/test_io.py tests/test_analysis.py tests/test_preflight.py` | Include malformed, ambiguous, and duplicate input cases. |
 | Retention, windows, sequence selection, denominator or streaming | `tests/test_profiles.py tests/test_analysis.py` | Check known numerical results, not just successful output. |
 | Output safety, locks, snapshots, provenance | `tests/test_run.py tests/test_safety.py tests/test_provenance.py` | Filesystem behavior also runs on Linux and macOS in CI. |
-| Plotting | `tests/test_plotting.py` | Requires the plot extra; skipped tests do not verify figures. |
+| FractBias plots and comparison reports | `tests/test_plotting.py tests/test_comparison.py tests/test_comparison_plot.py tests/test_documentation.py` | Install the plot or all extra and confirm the figure tests ran. |
 | JCVI orchestration, self filtering/depth, compatibility adapter | `tests/test_jcvi.py tests/test_selfscan.py tests/test_preflight.py` | Use all extras for JCVI/solver tests, then real integration. |
 | Packaging, version, lockfile, distribution contents | `tests/test_metadata.py` | Run `scripts/check.py --full`; follow the version procedure below when applicable. |
 
@@ -62,14 +62,18 @@ Verification tiers:
   executables and both BLAST+ executables first. BLAST skips are not success
   for that aligner; missing required tools must be reported, not bypassed.
 
-For a minimal execution check, run
+For a documentation check, run
 `uv run --no-sync python -m pytest -q -rs tests/test_documentation.py`.
-It checks local links and both CLIs' syntax and executes the neighborhood
-quick start, minimal calculate and annotation-validation tutorials in temporary
-directories. Success means pytest
-exits zero with those execution tests passing, including the documented
-retention values and annotation counts. It does not run every shell fence,
-fetch remote links, or exercise real comparison/plot examples.
+It checks local links and both CLIs' syntax. Temporary-directory tests run
+the neighborhood quick start, minimal calculation, annotation validation and
+the [plots tutorial](examples/plots/README.md). The tutorial input test
+checks synthetic anchors, expected copy counts and the JSON style even
+without Matplotlib. With Matplotlib, the figure test runs the documented
+`calculate` and `report` commands. It checks the example window and coverage
+gap in the TSVs, the two-page count in the report JSON, PNG pixels, SVG
+labels and PDF headers and end markers. A skipped figure test leaves
+rendering unverified. These tests do not execute arbitrary shell commands,
+fetch remote links or run aligners.
 
 Benchmarks, real-genome runs, and the network-dependent CI dependency audit
 are separate from the fast suite. Do not use them as an automatic smoke check.
@@ -89,11 +93,10 @@ provenance, documentation examples/links, and
 commit/rollback failure injection. The optional JCVI core
 tests do not require LAST. Use synthetic fixture generators for new tests.
 
-The fast suite runs the minimal example and annotation validation directly from
-their documented commands. Keep runnable commands in bash/sh/shell/console
-fences so they can be checked. The annotation integration tests use the same
-generator and documented comparison commands, including the optional plot and
-BLAST variants, and check known pairs, table sizes, and retention values.
+Keep runnable commands in bash/sh/shell/console fences so they can be checked.
+The annotation integration tests use the documented generator and comparison
+commands, including the optional plot and BLAST variants, and check known pairs,
+table sizes, and retention values.
 
 CI preserves the existing Linux/Python 3.11–3.14 check names and adds a
 macOS/Python 3.12 fast job for filesystem/locking behavior. The Linux/Python 3.14

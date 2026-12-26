@@ -27,8 +27,23 @@ kffractbias report \
   --output-dir "$work/results" --prefix shared-reference
 ```
 
-The [FractBias guide](../../docs/fractbias.md#example-plots) shows
-`retention.plot.png` and `shared-reference.raw.png` from `$work/results`.
-The latter sums copy detection in windows that are callable in both queries. The same run also writes
-normalised plots and a PDF with profiles for every reference chromosome. See the
-[comparison guide](../../docs/comparison.md) for the report settings.
+## Check one window
+
+In `$work/results`, find **chr1 ranks 6–45** in `retention.windows.tsv`.
+Query A has matches for 35 of 40 genes on chr1A (87.5%) and 15 on chr1B
+(37.5%). These are the second points in `retention.plot.png` and
+`retention.plot.pdf`, at window midpoint 25.5.
+
+In `shared-reference.report_windows.tsv`, find `query-a`, `chr1`, start rank 6.
+This is the first window with all 40 genes callable in both queries. The
+preceding window has only 35, so its gap means insufficient coverage.
+
+- In `shared-reference.raw.png`, the black line sums both copies. The 50
+  detections give **125%**, or 1.25 detected copies per reference gene.
+- In `shared-reference.normalised.png`, the black line divides by two
+  expected copies, giving **62.5%**. The coloured copy traces stay the same.
+
+Both report views also have PDF and SVG versions. Open
+`shared-reference.profiles_all.pdf` for normalised profiles of both queries
+on chr1 (page 1) and chr2 (page 2). See the [example figures](../../docs/fractbias.md#example-plots)
+and [report settings](../../docs/comparison.md).
