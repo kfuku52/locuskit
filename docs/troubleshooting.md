@@ -11,6 +11,7 @@ checkout separate from biological inputs and generated output directories.
 | Missing JCVI or solver | Install compare/all extras in the environment used to execute the CLI. The solver backend is OR-Tools SCIP. |
 | Missing `lastal` / `lastdb` | Install LAST and put both executables on PATH. They are not Python packages installed by uv/pip. |
 | Missing `blastn` / `makeblastdb` | Install NCBI BLAST+ and put both executables on PATH, then use `--aligner blast`. |
+| `compare` or `selfcompare` with `--aligner blast` fails at `BLAST database preparation` with `No alias or index file found` and a truncated path | On macOS with BLAST+ 2.17.0, spaces in the output path can cause this error even with relative filenames. Retry with a fresh `--output-dir` whose absolute path, including all parent directories, contains no spaces. Shell quoting alone does not fix it. |
 | `--blast-task requires --aligner blast` | A task override only applies to BLAST. The default BLAST task is `blastn`. |
 | FractBias cannot access an input | Check the named option and path, including parent directories and symlink targets. Supply a readable regular file. |
 | Invalid or truncated gzip input | Test the named file with `gzip -t`. Replace an incomplete or damaged copy. If it is plain text, remove the `.gz` suffix. |
