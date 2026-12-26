@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Add a square project logo for software listings.
+
 - Apply the inclusive callable-fraction threshold at its boundary, validate
   complete reference BEDs, and use captured inputs for comparison plots.
   Document assessed and unknown zeros in masked locus tables.
