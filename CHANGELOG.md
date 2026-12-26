@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reduce peak memory for shared and pairwise FractBias `report --no-plot`
+  runs by writing and counting each window as it is calculated.
 - Resolve deep GFF parent chains without hitting Python's recursion limit
   and reuse resolved loci when multiple paths share parents.
 - Label short FractBias retention and comparison plots at distinct window

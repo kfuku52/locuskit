@@ -247,51 +247,66 @@ class _CopyCounts:
                 del self.segments[key]
 
 
-def aligned_windows(
-    profiles: list[list[dict[str, Any]]],
-    *,
-    window_size: int,
-    step_size: int,
-    denominator: str,
-    minimum_callable_fraction: float,
-    independent_copies: bool = False,
-) -> tuple[list[list[dict[str, Any]]], list[bool]]:
-    if window_size < 1 or step_size < 1 or denominator not in {"all", "syntenic", "callable"}:
-        raise ValueError("Invalid window/step/denominator")
-    if not 0 < minimum_callable_fraction <= 1:
-        raise ValueError("minimum callable fraction must be in (0,1]")
+class _WindowAxis:
+    """Reference selection shared by all aligned profiles, or local to one pair."""
 
-    def identity(rows: list[dict[str, Any]]) -> list[tuple[Any, Any, Any]]:
-        return [(r["target_seqid"], r["target_gene"], r["target_rank"]) for r in rows]
+    def __init__(
+        self,
+        profiles: list[list[dict[str, Any]]],
+        *,
+        window_size: int,
+        step_size: int,
+        denominator: str,
+        minimum_callable_fraction: float,
+    ) -> None:
+        if window_size < 1 or step_size < 1 or denominator not in {"all", "syntenic", "callable"}:
+            raise ValueError("Invalid window/step/denominator")
+        if not 0 < minimum_callable_fraction <= 1:
+            raise ValueError("minimum callable fraction must be in (0,1]")
 
-    if not profiles or any(identity(p) != identity(profiles[0]) for p in profiles[1:]):
-        raise ValueError("Profiles must have identical reference loci, coordinates and order")
-    shared = [all(p[i]["callable"] for p in profiles) for i in range(len(profiles[0]))]
-    by_chr: dict[str, list[int]] = defaultdict(list)
-    for i, called in enumerate(shared):
-        if (
-            denominator == "all"
-            or (denominator == "callable" and called)
-            or (denominator == "syntenic" and all(p[i]["retained_copies"] > 0 for p in profiles))
-        ):
-            by_chr[profiles[0][i]["target_seqid"]].append(i)
-    results: list[list[dict[str, Any]]] = [[] for _ in profiles]
-    for chrom, indices in by_chr.items():
-        starts = range(0, len(indices) - window_size + 1, step_size)
-        if not starts:
-            continue
-        valid = [i for i in indices if shared[i]]
-        # Updating both edges costs more than a direct scan for small overlaps.
-        reuse = len(starts) > 1 and 4 * step_size <= window_size
-        for a, p in enumerate(profiles):
+        def identity(rows: list[dict[str, Any]]) -> list[tuple[Any, Any, Any]]:
+            return [(r["target_seqid"], r["target_gene"], r["target_rank"]) for r in rows]
+
+        if not profiles or any(identity(p) != identity(profiles[0]) for p in profiles[1:]):
+            raise ValueError("Profiles must have identical reference loci, coordinates and order")
+        shared = [all(p[i]["callable"] for p in profiles) for i in range(len(profiles[0]))]
+        by_chr: dict[str, list[int]] = defaultdict(list)
+        for i, called in enumerate(shared):
+            if (
+                denominator == "all"
+                or (denominator == "callable" and called)
+                or (
+                    denominator == "syntenic" and all(p[i]["retained_copies"] > 0 for p in profiles)
+                )
+            ):
+                by_chr[profiles[0][i]["target_seqid"]].append(i)
+        self.mask = shared
+        self.selected_loci = sum(map(len, by_chr.values()))
+        self.chromosomes = {
+            chrom: (indices, [i for i in indices if shared[i]])
+            for chrom, indices in by_chr.items()
+            if len(indices) >= window_size
+        }
+        self.window_size = window_size
+        self.step_size = step_size
+        self.minimum_callable_fraction = minimum_callable_fraction
+
+    def iter_windows(
+        self, profile: list[dict[str, Any]], *, independent_copies: bool
+    ) -> Iterator[dict[str, Any]]:
+        window_size = self.window_size
+        for chrom, (indices, valid) in self.chromosomes.items():
+            starts = range(0, len(indices) - window_size + 1, self.step_size)
+            # Updating both edges costs more than a direct scan for small overlaps.
+            reuse = len(starts) > 1 and 4 * self.step_size <= window_size
             totals = [0]
             group_starts = []
             group_start = 0
             for j, i in enumerate(valid):
-                totals.append(totals[-1] + p[i]["retained_copies"])
+                totals.append(totals[-1] + profile[i]["retained_copies"])
                 if not independent_copies:
                     # The group at the last callable locus must extend back to the first.
-                    if j and p[i]["group_id"] != p[valid[j - 1]]["group_id"]:
+                    if j and profile[i]["group_id"] != profile[valid[j - 1]]["group_id"]:
                         group_start = j
                     group_starts.append(group_start)
             window = _CopyCounts() if reuse else None
@@ -303,16 +318,16 @@ def aligned_windows(
                 if len(valid) != len(indices):
                     lo, hi = bisect_left(valid, first), bisect_right(valid, last)
                 n = hi - lo
-                estimable = n / window_size >= minimum_callable_fraction
+                estimable = n / window_size >= self.minimum_callable_fraction
                 count = totals[hi] - totals[lo]
                 copies: dict[str, float] = {}
                 segments: dict[str, str] = {}
                 if estimable and (independent_copies or group_starts[hi - 1] <= lo):
                     if window is not None:
-                        window.move(p, valid, lo, hi)
+                        window.move(profile, valid, lo, hi)
                         keys = sorted(window.hits)
                     else:
-                        rows = [p[i] for i in valid[lo:hi]]
+                        rows = [profile[i] for i in valid[lo:hi]]
                         keys = sorted({k for r in rows for k in r["copies"]})
                     for key in keys:
                         native = (
@@ -334,26 +349,45 @@ def aligned_windows(
                                 if independent_copies
                                 else next(iter(native))
                             )
-                results[a].append(
-                    {
-                        "target_seqid": chrom,
-                        "start_gene": p[first]["target_gene"],
-                        "end_gene": p[last]["target_gene"],
-                        "start_rank": p[first]["target_rank"],
-                        "end_rank": p[last]["target_rank"],
-                        "window_size": window_size,
-                        "common_callable_genes": n,
-                        "retained_copies": count if estimable else None,
-                        "total_percent": 100 * count / n if estimable else None,
-                        "normalised_percent": 100 * count / (n * p[0]["expected_copies"])
-                        if estimable
-                        else None,
-                        "copy_percent": copies,
-                        "segment_ids": segments,
-                        "status": "estimated" if estimable else "insufficient_common_callable",
-                    }
-                )
-    return results, shared
+                yield {
+                    "target_seqid": chrom,
+                    "start_gene": profile[first]["target_gene"],
+                    "end_gene": profile[last]["target_gene"],
+                    "start_rank": profile[first]["target_rank"],
+                    "end_rank": profile[last]["target_rank"],
+                    "window_size": window_size,
+                    "common_callable_genes": n,
+                    "retained_copies": count if estimable else None,
+                    "total_percent": 100 * count / n if estimable else None,
+                    "normalised_percent": 100 * count / (n * profile[0]["expected_copies"])
+                    if estimable
+                    else None,
+                    "copy_percent": copies,
+                    "segment_ids": segments,
+                    "status": "estimated" if estimable else "insufficient_common_callable",
+                }
+
+
+def aligned_windows(
+    profiles: list[list[dict[str, Any]]],
+    *,
+    window_size: int,
+    step_size: int,
+    denominator: str,
+    minimum_callable_fraction: float,
+    independent_copies: bool = False,
+) -> tuple[list[list[dict[str, Any]]], list[bool]]:
+    axis = _WindowAxis(
+        profiles,
+        window_size=window_size,
+        step_size=step_size,
+        denominator=denominator,
+        minimum_callable_fraction=minimum_callable_fraction,
+    )
+    return [
+        list(axis.iter_windows(profile, independent_copies=independent_copies))
+        for profile in profiles
+    ], axis.mask
 
 
 def write_rows(path: Path, rows: Iterable[dict[str, Any]], fields: list[str] | None = None) -> None:
@@ -374,6 +408,84 @@ def write_rows(path: Path, rows: Iterable[dict[str, Any]], fields: list[str] | N
                     for k, v in row.items()
                 }
             )
+
+
+def _write_report_tables(
+    loci_path: Path,
+    windows_path: Path,
+    items: list[ComparisonInput],
+    profiles: list[list[dict[str, Any]]],
+    *,
+    options: dict[str, Any],
+    pairwise: bool,
+    raw: bool,
+    collect: bool,
+) -> tuple[list[list[dict[str, Any]]], dict[str, Any]]:
+    shared = None if pairwise else _WindowAxis(profiles, **options)
+    write_rows(
+        loci_path,
+        (
+            {
+                "analysis_id": item.analysis_id,
+                **row,
+                **({"common_callable": int(shared.mask[i])} if shared is not None else {}),
+            }
+            for item, profile in zip(items, profiles, strict=True)
+            for i, row in enumerate(profile)
+        ),
+    )
+    windows: list[list[dict[str, Any]]] = [[] for _ in items] if collect else []
+    counts: dict[str, Any] = {}
+
+    def window_rows() -> Iterator[dict[str, Any]]:
+        for a, (item, profile) in enumerate(zip(items, profiles, strict=True)):
+            axis = shared or _WindowAxis([profile], **options)
+            total = estimable = 0
+            for row in axis.iter_windows(profile, independent_copies=pairwise and raw):
+                if pairwise:
+                    row["callable_genes"] = row.pop("common_callable_genes")
+                    if row["status"] == "insufficient_common_callable":
+                        row["status"] = "insufficient_callable"
+                total += 1
+                estimable += row["status"] == "estimated"
+                if collect:
+                    windows[a].append(row)
+                yield {"analysis_id": item.analysis_id, **row}
+            if pairwise:
+                counts[item.analysis_id] = {
+                    "callable_loci": sum(axis.mask),
+                    "selected_reference_loci": axis.selected_loci,
+                    "windows": total,
+                    "estimable_windows": estimable,
+                }
+            elif a == 0:
+                counts.update(
+                    common_callable_loci=sum(axis.mask),
+                    windows_per_analysis=total,
+                    estimable_windows_per_analysis=estimable,
+                )
+
+    write_rows(
+        windows_path,
+        window_rows(),
+        fields=[
+            "analysis_id",
+            "target_seqid",
+            "start_gene",
+            "end_gene",
+            "start_rank",
+            "end_rank",
+            "window_size",
+            "callable_genes" if pairwise else "common_callable_genes",
+            "retained_copies",
+            "total_percent",
+            "normalised_percent",
+            "copy_percent",
+            "segment_ids",
+            "status",
+        ],
+    )
+    return windows, {"counts_per_analysis": counts} if pairwise else counts
 
 
 def comparison_report(
@@ -479,56 +591,17 @@ def comparison_report(
             "denominator": denominator,
             "minimum_callable_fraction": minimum_callable_fraction,
         }
-        if comparison_scope == "shared":
-            windows, shared = aligned_windows(profiles, **options)
-            masks = [shared] * len(profiles)
-        else:
-            windows, masks = [], []
-            for profile in profiles:
-                pair_windows, mask = aligned_windows([profile], **options, independent_copies=raw)
-                for row in pair_windows[0]:
-                    row["callable_genes"] = row.pop("common_callable_genes")
-                    if row["status"] == "insufficient_common_callable":
-                        row["status"] = "insufficient_callable"
-                windows.append(pair_windows[0])
-                masks.append(mask)
         stage = {outputs[k]: run.staging_dir / outputs[k].name for k in outputs}
         commit_paths: dict[Path, Path | None] = dict(stage)
-        write_rows(
+        windows, counts = _write_report_tables(
             stage[outputs["loci"]],
-            (
-                {
-                    "analysis_id": item.analysis_id,
-                    **r,
-                    **({"common_callable": int(mask[i])} if comparison_scope == "shared" else {}),
-                }
-                for item, p, mask in zip(items, profiles, masks, strict=True)
-                for i, r in enumerate(p)
-            ),
-        )
-        write_rows(
             stage[outputs["windows"]],
-            (
-                {"analysis_id": item.analysis_id, **r}
-                for item, p in zip(items, windows, strict=True)
-                for r in p
-            ),
-            fields=[
-                "analysis_id",
-                "target_seqid",
-                "start_gene",
-                "end_gene",
-                "start_rank",
-                "end_rank",
-                "window_size",
-                "common_callable_genes" if comparison_scope == "shared" else "callable_genes",
-                "retained_copies",
-                "total_percent",
-                "normalised_percent",
-                "copy_percent",
-                "segment_ids",
-                "status",
-            ],
+            items,
+            profiles,
+            options=options,
+            pairwise=comparison_scope == "pairwise",
+            raw=raw,
+            collect=plot_config is not None,
         )
         plot = {}
         if plot_config is not None:
@@ -587,27 +660,7 @@ def comparison_report(
                 if (v := commit_paths[p]) is not None and k != "summary"
             },
         }
-        if comparison_scope == "shared":
-            summary.update(
-                common_callable_loci=sum(masks[0]),
-                windows_per_analysis=len(windows[0]),
-                estimable_windows_per_analysis=sum(r["status"] == "estimated" for r in windows[0]),
-            )
-        else:
-            summary["counts_per_analysis"] = {
-                item.analysis_id: {
-                    "callable_loci": sum(mask),
-                    "selected_reference_loci": sum(
-                        denominator == "all"
-                        or (denominator == "callable" and bool(r["callable"]))
-                        or (denominator == "syntenic" and r["retained_copies"] > 0)
-                        for r in profile
-                    ),
-                    "windows": len(rows),
-                    "estimable_windows": sum(r["status"] == "estimated" for r in rows),
-                }
-                for item, profile, rows, mask in zip(items, profiles, windows, masks, strict=True)
-            }
+        summary.update(counts)
         stage[outputs["summary"]].write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         run.commit(commit_paths)
     return summary

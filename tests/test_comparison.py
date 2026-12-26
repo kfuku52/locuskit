@@ -324,6 +324,40 @@ def test_invalid_inputs_preserve_existing_report(tmp_path, problem):
     assert (out / "comparison.report.json").read_bytes() == previous
 
 
+@pytest.mark.parametrize("scope", ["shared", "pairwise"])
+def test_window_write_failure_stops_aggregation_and_preserves_report(tmp_path, monkeypatch, scope):
+    from kffractbias import comparison
+
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    out = tmp_path / "output"
+    comparison_report(path, out, comparison_scope=scope, window_size=3, minimum_anchors=2, trim=1)
+    previous = {p: p.read_bytes() for p in out.glob("comparison.*")}
+    moves = 0
+    move = comparison._CopyCounts.move
+    write = csv.DictWriter.writerow
+
+    def count_move(self, *args):
+        nonlocal moves
+        moves += 1
+        move(self, *args)
+
+    def fail_after_first_window(self, row):
+        result = write(self, row)
+        if row.get("status") == "estimated":
+            raise OSError("window write failed")
+        return result
+
+    monkeypatch.setattr(comparison._CopyCounts, "move", count_move)
+    monkeypatch.setattr(csv.DictWriter, "writerow", fail_after_first_window)
+    with pytest.raises(OSError, match="window write failed"):
+        comparison_report(
+            path, out, comparison_scope=scope, window_size=4, minimum_anchors=2, trim=0
+        )
+    assert moves == 1  # The writer saw the first window before the second was computed.
+    assert {p: p.read_bytes() for p in out.glob("comparison.*")} == previous
+    assert not list(out.glob(".comparison.staging-*"))
+
+
 def test_plots_and_all_reference_pages(tmp_path, monkeypatch):
     font_manager = pytest.importorskip("matplotlib.font_manager")
 
@@ -562,11 +596,12 @@ def test_pairwise_copy_curves_do_not_require_all_copies_callable(tmp_path):
     assert float(row["normalised_percent"]) == 50
 
 
-def test_publication_style_does_not_change_locus_or_window_tables(tmp_path):
+@pytest.mark.parametrize("scope", ["shared", "pairwise"])
+def test_publication_style_does_not_change_locus_or_window_tables(tmp_path, scope):
     item = fixture(tmp_path)
     path = manifest(tmp_path, [item])
     options = {
-        "comparison_scope": "pairwise",
+        "comparison_scope": scope,
         "raw": True,
         "window_size": 3,
         "minimum_anchors": 2,
@@ -592,7 +627,11 @@ def test_publication_style_does_not_change_locus_or_window_tables(tmp_path):
         assert (tmp_path / "tables" / ("comparison." + suffix)).read_bytes() == (
             tmp_path / "styled" / ("comparison." + suffix)
         ).read_bytes()
-    assert baseline["counts_per_analysis"] == styled["counts_per_analysis"]
+    if scope == "pairwise":
+        assert baseline["counts_per_analysis"] == styled["counts_per_analysis"]
+    else:
+        for key in ("windows_per_analysis", "estimable_windows_per_analysis"):
+            assert baseline[key] == styled[key] == 8
 
 
 def test_pairwise_fragment_or_and_native_segment_signature(tmp_path):

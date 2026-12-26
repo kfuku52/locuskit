@@ -40,6 +40,11 @@ All species share one callable mask. Complete windows never cross reference sequ
 
 Outputs are `<prefix>.loci.tsv`, `.report_windows.tsv`, `.report.json`, `.normalised.{pdf,png,svg}`, `.raw.{pdf,png,svg}`, and `.profiles_all.pdf`. Tables include explicit status, shared callable counts, copy values and segment IDs. JSON records source/input/output hashes, settings and coverage audits. `--no-plot` skips figures. Publication uses per-prefix locking, input snapshots and rollback.
 
+With `--no-plot`, shared and pairwise reports write and count windows as they
+are calculated. Memory still depends on the input data, per-analysis locus
+profiles and reference indices. Plotting and the Python `aligned_windows`
+function retain all window rows, including copy and segment details.
+
 When no reference sequence contains enough eligible genes for a complete window, the locus table and summary are still published. The window table contains its header and zero rows, and figures explicitly show "Not estimable". This does not relax callability or window size.
 
 With an explicit `--target-seqids` selection, the default figure includes those
