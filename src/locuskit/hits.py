@@ -90,32 +90,53 @@ def groups_from_hits(
 
 def index_hits(source: Path, index: Path, wanted: set[str], cutoff: float) -> None:
     """Validate the shared input once and store the part relevant to the batch."""
-    with closing(sqlite3.connect(index)) as db, db:
-        db.execute("CREATE TABLE observed (gene TEXT PRIMARY KEY) WITHOUT ROWID")
-        db.execute("CREATE TABLE edge (a TEXT, b TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID")
+    # Keep first-seen order for locality when the input is already sorted by ID.
+    observed: dict[str, None] = {}
+
+    def edges() -> Iterator[tuple[str, str]]:
         for _, a, b, score in _read_hits(source):
             keep_a = a in wanted
             keep_b = b in wanted
             if keep_a:
-                db.execute("INSERT OR IGNORE INTO observed VALUES (?)", (a,))
+                observed[a] = None
             if keep_b:
-                db.execute("INSERT OR IGNORE INTO observed VALUES (?)", (b,))
+                observed[b] = None
             if keep_a and keep_b and a != b and score <= cutoff:
-                db.execute("INSERT OR IGNORE INTO edge VALUES (?, ?)", tuple(sorted((a, b))))
+                yield (a, b) if a < b else (b, a)
+
+    with closing(sqlite3.connect(index)) as db, db:
+        db.execute("CREATE TABLE observed (gene TEXT PRIMARY KEY) WITHOUT ROWID")
+        db.execute("CREATE TABLE edge (a TEXT, b TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID")
+        db.executemany("INSERT OR IGNORE INTO edge VALUES (?, ?)", edges())
+        db.executemany("INSERT INTO observed VALUES (?)", ((gene,) for gene in observed))
+
+
+def _family_edges(db: sqlite3.Connection, parent: dict[str, str]) -> Iterator[tuple[str, str]]:
+    """Read at most a family-sized prefix of each endpoint's ordered edges."""
+    for a in parent:
+        rows = db.execute("SELECT b FROM edge WHERE a = ? ORDER BY b", (a,)).fetchmany(len(parent))
+        for (b,) in rows:
+            if b in parent:
+                yield a, b
+        if len(rows) < len(parent):
+            continue
+        # A shared endpoint may have many more hits outside this family.
+        last = rows[-1][0]
+        for b in parent:
+            if b <= last:
+                continue
+            if db.execute("SELECT 1 FROM edge WHERE a = ? AND b = ?", (a, b)).fetchone():
+                yield a, b
 
 
 def groups_from_index(index: Path, source: Path, neighbors: set[GeneKey]) -> GroupMap:
     by_id = _genes_by_id(source, neighbors)
-    with closing(sqlite3.connect(index)) as db:
+    with closing(sqlite3.connect(index)) as db, db:
+        # Keep the family's lookups in one read transaction.
+        db.execute("BEGIN")
         parent = {
             gene: gene
             for gene in by_id
             if db.execute("SELECT 1 FROM observed WHERE gene = ?", (gene,)).fetchone()
         }
-        edges = (
-            (a, b)
-            for a in by_id
-            for (b,) in db.execute("SELECT b FROM edge WHERE a = ?", (a,))
-            if b in by_id
-        )
-        return _components(by_id, parent, edges)
+        return _components(by_id, parent, _family_edges(db, parent))

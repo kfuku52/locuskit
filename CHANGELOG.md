@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Speed up `neighbors-batch --hits_tsv` by indexing each observed ID once and
+  limiting how many hits each family reads for highly connected IDs.
 - Stop publication when FractBias detects a replaced prefix lock or a changed
   destination. Recheck input aliases, plots due for deletion and synteny work
   before replacing any results.

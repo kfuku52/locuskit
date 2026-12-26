@@ -6,6 +6,7 @@ import pytest
 
 from locuskit.cli import main
 from locuskit.context import COLUMNS, read_context, validate_context
+from locuskit.hits import groups_from_hits, groups_from_index, index_hits
 from locuskit.loci import Locus
 from locuskit.neighbors import extract
 from locuskit.tables import write_table
@@ -143,6 +144,36 @@ def test_batch_hits_preserves_family_groups_and_singletons(tmp_path: Path) -> No
         if row.record_type == "neighbor"
     }
     assert groups == {"a2": 1, "a4": None}
+
+
+def test_indexed_hits_match_single_file_for_subsets(tmp_path: Path) -> None:
+    rows = [
+        "b\ta\t0.01\n",
+        "a\tb\t0.01\n",
+        "a\tb\t0.01\n",
+        "b\tc\t0.1\n",
+        "c\tb\t0\n",
+        "b\th\t0\n",
+        "b\ti\t0\n",
+        "c\td\t0.01001\n",
+        "e\te\t0\n",
+        "outside\tf\t0\n",
+    ]
+    hits = table(tmp_path / "hits.tsv", "".join(rows))
+    subsets = ("abcdefghi", "acdefg", "bi", "g", "")
+    families = [{("A", gene) for gene in ids} for ids in subsets]
+    expected = [groups_from_hits(hits, family, 0.01) for family in families]
+    for order, records in enumerate((rows, reversed(rows))):
+        source = table(tmp_path / f"hits-{order}.tsv", "".join(records))
+        index = tmp_path / f"hits-{order}.sqlite"
+        index_hits(source, index, set(subsets[0]), 0.01)
+        assert [groups_from_index(index, source, family) for family in families] == expected
+
+
+def test_index_hits_validates_unselected_rows_after_all_ids_seen(tmp_path: Path) -> None:
+    hits = table(tmp_path / "hits.tsv", "a\tb\t0\nx\ty\tnan\n")
+    with pytest.raises(ValueError, match="hit evalue"):
+        index_hits(hits, tmp_path / "hits.sqlite", {"a", "b"}, 0.01)
 
 
 def test_require_protein_match_distinguishes_empty_and_unmatched_windows(
