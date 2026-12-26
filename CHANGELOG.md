@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reduce memory use for FractBias retention windows on long sequences and
+  skip genes in gaps between windows when counting retained genes.
 - Report the input path and physical line number for invalid focal mappings,
   loci and precomputed hits, including in gzip-compressed tables.
 - Stabilise FractBias `report` figure hashes on reruns in the same environment

@@ -74,31 +74,54 @@ class RetentionProfile:
             fraction = retained / self.window_size
             return f"{fraction:.10g}", f"{fraction * 100:.10g}"
 
+        size, step = self.window_size, self.step_size
+        get_matches = self.mappings.get
+        no_matches: dict[str, set[str]] = {}
         for seqid in sorted(self.target_by_seqid, key=natural_key):
             genes = self.target_by_seqid[seqid]
-            if len(genes) < self.window_size:
+            if len(genes) < size:
                 continue
+            starts = range(0, len(genes) - size + 1, step)
             for query_seqid in self.query_seqids:
-                cumulative = [0]
-                for gene in genes:
-                    cumulative.append(
-                        cumulative[-1]
-                        + int(bool(self.mappings.get(gene.gene_id, {}).get(query_seqid)))
-                    )
-                for start in range(0, len(genes) - self.window_size + 1, self.step_size):
-                    end = start + self.window_size
-                    retained = cumulative[end] - cumulative[start]
+                # Overlapping windows reuse one binary flag per gene.
+                hits = None
+                if step < size:
+                    hits = bytearray()
+                    for gene in genes:
+                        hits.append(bool(get_matches(gene.gene_id, no_matches).get(query_seqid)))
+
+                for index, start in enumerate(starts, 1):
+                    end = start + size
+                    last = end - 1
+                    if hits is None:
+                        # Disjoint windows need no buffer and can skip gaps entirely.
+                        if size == 1:
+                            matches = get_matches(genes[start].gene_id, no_matches)
+                            retained = int(bool(matches.get(query_seqid)))
+                        else:
+                            retained = 0
+                            for i in range(start, end):
+                                if get_matches(genes[i].gene_id, no_matches).get(query_seqid):
+                                    retained += 1
+                    elif start == 0:
+                        retained = hits.count(1, 0, end)
+                    elif step == 1:
+                        retained += hits[last] - hits[start - 1]
+                    else:
+                        # Only the two edges change, each by exactly one step.
+                        retained += hits.count(1, end - step, end)
+                        retained -= hits.count(1, start - step, start)
                     fraction, percent = retention_text(retained)
                     yield {
                         "target_seqid": seqid,
                         "query_seqid": query_seqid,
-                        "window_index": start // self.step_size + 1,
+                        "window_index": index,
                         "start_rank": start + 1,
                         "end_rank": end,
                         "start_gene": genes[start].gene_id,
-                        "end_gene": genes[end - 1].gene_id,
+                        "end_gene": genes[last].gene_id,
                         "retained_count": retained,
-                        "window_size": self.window_size,
+                        "window_size": size,
                         "retention_fraction": fraction,
                         "retention_percent": percent,
                     }

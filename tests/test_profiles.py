@@ -67,6 +67,25 @@ def test_window_text_tracks_repeated_counts_and_window_size():
     ] == [(1, 2, "1", "100"), (6, 1, "0.5", "50")]
 
 
+@pytest.mark.parametrize("step", [1, 17, 300, 353, 10**20])
+def test_window_counts_match_binary_gene_rows_across_steps(step):
+    # Counts can exceed 255 even though each gene contributes at most one.
+    genes = [Gene("chr1", i, i + 1, f"t{i}") for i in range(1003)]
+    mappings = {gene.gene_id: {"q": {"a", "b"}} for i, gene in enumerate(genes) if i % 11}
+    size = 300
+    profile = RetentionProfile({"chr1": genes}, ["q", "unmatched"], mappings, size, step)
+    expected = []
+    for query in profile.query_seqids:
+        flags = [row["retained"] for row in profile.gene_rows() if row["query_seqid"] == query]
+        for index, start in enumerate(range(0, len(genes) - size + 1, step), 1):
+            count = sum(flags[i] for i in range(start, start + size))
+            expected.append((query, index, start + 1, start + size, count))
+    assert [
+        (r["query_seqid"], r["window_index"], r["start_rank"], r["end_rank"], r["retained_count"])
+        for r in profile.window_rows()
+    ] == expected
+
+
 def test_streamed_and_collected_tables_are_identical(tmp_path):
     target = tmp_path / "target.bed"
     query = tmp_path / "query.bed"
