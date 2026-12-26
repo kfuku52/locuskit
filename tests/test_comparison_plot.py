@@ -1,8 +1,12 @@
 """Publication styling must preserve sequence identity and numerical profiles."""
 
 import json
+import os
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
 
@@ -44,15 +48,20 @@ def draw(tmp_path, config, series_count=12):
     return render(tmp_path, item, rows, {"width_pt": 650, "height_pt": 300, **config})
 
 
-def render(tmp_path, item, rows, config):
-    out = tmp_path / "plots"
-    out.mkdir()
+def figure_paths(out, prefix=""):
     outputs = {
-        f"{kind}_{ext}": out / f"{kind}.{ext}"
+        f"{kind}_{ext}": out / f"{prefix}{kind}.{ext}"
         for kind in ["normalised", "raw"]
         for ext in ["pdf", "png", "svg"]
     }
-    outputs["all_pdf"] = out / "all.pdf"
+    outputs["all_pdf"] = out / f"{prefix}profiles_all.pdf"
+    return outputs
+
+
+def render(tmp_path, item, rows, config):
+    out = tmp_path / "plots"
+    out.mkdir()
+    outputs = figure_paths(out)
     return plot_comparison(
         [item],
         [rows],
@@ -60,6 +69,62 @@ def render(tmp_path, item, rows, config):
         outputs,
         config,
     )
+
+
+def test_figure_hashes_ignore_staging_paths_and_respect_svg_salt(tmp_path):
+    import matplotlib as mpl
+
+    item, rows = inputs(tmp_path, series_count=3)
+    outputs = figure_paths(tmp_path)
+
+    def save(name, salt):
+        stage = tmp_path / name
+        stage.mkdir()
+        staged = {p: stage / f"{name}-{p.name}" for p in outputs.values()}
+        with mpl.rc_context({"svg.hashsalt": salt}):
+            before = mpl.rcParams.copy()
+            plot_comparison([item], [rows], staged, outputs, {"dpi": 72})
+            assert mpl.rcParams.copy() == before
+        hashes = {}
+        for key, path in outputs.items():
+            data = staged[path].read_bytes()
+            if path.suffix == ".pdf":
+                assert data.startswith(b"%PDF-")
+                assert b"/CreationDate" not in data and b"/ModDate" not in data
+            elif path.suffix == ".svg":
+                assert ET.fromstring(data).find(".//{*}date") is None
+            else:
+                assert data.startswith(b"\x89PNG\r\n\x1a\n")
+            hashes[key] = sha256(data).hexdigest()
+        return hashes
+
+    first = save("first", None)
+    assert save("second", None) == first
+    # Even an empty string is an explicit salt in Matplotlib.
+    custom = save("custom", "")
+    assert {k for k in first if first[k] != custom[k]} == {"normalised_svg", "raw_svg"}
+
+
+def test_report_figure_hashes_across_processes(tmp_path):
+    from test_comparison import fixture, manifest
+
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    command = [sys.executable, "-m", "kffractbias", "report", "--manifest", str(path)]
+    command += ["--window-size", "3", "--minimum-anchors", "2", "--trim", "0"]
+    hashes = []
+    for seed in ("1", "2"):
+        out = tmp_path / seed
+        subprocess.run(
+            [*command, "--output-dir", str(out)],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            check=True,
+        )
+        summary = json.loads((out / "comparison.report.json").read_text())
+        figures = figure_paths(out, "comparison.")
+        actual = {k: sha256(p.read_bytes()).hexdigest() for k, p in figures.items()}
+        assert actual.items() <= summary["output_sha256"].items()
+        hashes.append(actual)
+    assert hashes[0] == hashes[1]
 
 
 @pytest.fixture
@@ -384,12 +449,7 @@ def test_integral_float_dpi_and_tuple_sequence_order(tmp_path):
 def test_palette_is_anchored_to_input_labels_when_evidence_is_filtered(tmp_path):
     item, rows = inputs(tmp_path)
     config = {"width_pt": 650, "height_pt": 300, "legend": "none"}
-    outputs = {
-        f"{k}_{e}": tmp_path / f"{k}.{e}"
-        for k in ["normalised", "raw"]
-        for e in ["pdf", "png", "svg"]
-    }
-    outputs["all_pdf"] = tmp_path / "all.pdf"
+    outputs = figure_paths(tmp_path)
     paths = {p: p for p in outputs.values()}
     a = plot_comparison([item], [rows], paths, outputs, config)
     b = plot_comparison(

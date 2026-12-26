@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Stabilise FractBias `report` figure hashes on reruns in the same environment
+  by omitting PDF and SVG timestamps and using repeatable SVG IDs by default.
 - Speed up FractBias `report` plots and reduce memory use for profiles with
   many short segments or sparsely observed copy labels.
 - Reduce memory use in `neighbors` and `neighbors-batch` by reusing species,

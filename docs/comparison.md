@@ -40,6 +40,12 @@ All species share one callable mask. Complete windows never cross reference sequ
 
 Outputs are `<prefix>.loci.tsv`, `.report_windows.tsv`, `.report.json`, `.normalised.{pdf,png,svg}`, `.raw.{pdf,png,svg}`, and `.profiles_all.pdf`. Tables include explicit status, shared callable counts, copy values and segment IDs. JSON records source/input/output hashes, settings and coverage audits. `--no-plot` skips figures. Publication uses per-prefix locking, input snapshots and rollback.
 
+With identical inputs, settings and rendering environment, reruns should give
+the same SHA-256 hashes for the normalised and raw PDF, PNG and SVG files.
+PDF and SVG omit timestamps. SVG uses a fixed salt for element IDs unless
+you set Matplotlib's `svg.hashsalt`. Hashes can differ across platforms,
+library versions, fonts or rendering settings.
+
 With `--no-plot`, shared and pairwise reports write and count windows as they
 are calculated. Memory still depends on the input data, per-analysis locus
 profiles and reference indices. Plotting and the Python `aligned_windows`

@@ -371,6 +371,14 @@ def plot_comparison(
         "pdf.fonttype": 42,
         "svg.fonttype": "none",
     }
+    # Matplotlib randomises SVG element IDs when no salt is configured.
+    if rcParams["svg.hashsalt"] is None:
+        style["svg.hashsalt"] = "kffractbias"
+    metadata = {
+        "pdf": {"CreationDate": None, "ModDate": None},
+        "png": None,
+        "svg": {"Date": None},
+    }
     with rc_context(style):
         normalised_upper = max(
             102,
@@ -440,15 +448,15 @@ def plot_comparison(
                             trace.set_ylabel("Syntelog detection (%)")
                 add_legend(figure, normalised)
                 finish(figure)
-                for ext in ["pdf", "png", "svg"]:
+                for ext, info in metadata.items():
                     path = staged[outputs[kind + "_" + ext]]
                     if path is None:
                         raise ValueError("Missing staged figure path")
-                    figure.savefig(path, dpi=dpi)
+                    figure.savefig(path, dpi=dpi, metadata=info)
         all_path = staged[outputs["all_pdf"]]
         if all_path is None:
             raise ValueError("Missing all-chromosome PDF path")
-        with PdfPages(all_path, metadata={"CreationDate": None, "ModDate": None}) as pdf:
+        with PdfPages(all_path, metadata=metadata["pdf"]) as pdf:
             for chrom in chromosomes:
                 with _figure(figsize=(width / 72, height / 72), layout="constrained") as figure:
                     axes = figure.subplots(len(items), 1, squeeze=False)
