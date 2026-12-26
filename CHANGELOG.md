@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Handle long FractBias input and result filenames during snapshots, staging
+  and reruns. Long prefixes can use a shorter private directory name while
+  results and locks keep their original paths.
 - Reject duplicate JSON keys, boolean sizes, fractional DPI and nonfinite
   settings in FractBias `report --plot-config`. Identify the configuration
   file and offending key in diagnostics.

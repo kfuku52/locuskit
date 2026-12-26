@@ -53,16 +53,22 @@ old results kept until successful replacement.
 
 **Failed comparisons**
 
-Add `--keep-failed-work` to retain this run's unique `.PREFIX.staging-*`
-directory. The CLI prints its location. Inspect `failure.json`, copied inputs,
+Add `--keep-failed-work` to retain this run's private directory. The CLI prints
+its exact location under the output directory. The name is normally
+`.PREFIX.staging-*` and can be `.staging-*` for long prefixes. Result names and
+the `.PREFIX.lock` path stay unchanged. Inspect `failure.json`, copied inputs,
 and any partial `PREFIX.synteny/logs/` output. Successful comparisons retain
 per-command logs and JSON records under the final synteny directory.
 
 Ordinary failed replacements roll back to previous results. If rollback itself
-fails, recovery files are retained automatically, even without the flag. Keep
-those files until recovery is complete. A process killed abruptly or a power
-failure does not have a multi-file atomicity guarantee; downstream readers
-should wait for completion and verify output hashes in the final summary.
+fails, recovery files are retained automatically, even without the flag.
+When a counter and filename would be too long together, look for the original
+filename under `inputs/N/` for a snapshot or `backup-N/` for a previous result,
+where `N` is the counter. Keep those files until recovery is complete.
+
+An abrupt stop or power failure can leave a mix of old and new results.
+Downstream readers should wait for completion and verify output hashes in
+the final summary.
 
 Diagnostic directories can contain genomic data. Remove only a known finished
 run's diagnostic directory after it is no longer needed. For public bug

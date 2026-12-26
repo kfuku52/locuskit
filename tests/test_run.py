@@ -1,4 +1,6 @@
 import errno
+import gzip
+import hashlib
 import json
 import multiprocessing
 import os
@@ -6,8 +8,86 @@ from pathlib import Path
 
 import pytest
 
+from kffractbias.analysis import AnalysisConfig, calculate_fractionation_bias
 from kffractbias.cli import main
 from kffractbias.run import RecoveryRequired, analysis_run, commit_outputs, exclusive_output_lock
+
+
+def stem_at_limit(directory, suffix, start=""):
+    limit = os.pathconf(directory, "PC_NAME_MAX")
+    return start + "x" * (limit - len(os.fsencode(start + suffix)))
+
+
+def calculation(tmp_path, prefix, bed_name="genes.bed.gz"):
+    target = tmp_path / "target" / bed_name
+    query = tmp_path / "query" / bed_name
+    for bed, row in ((target, b"chr1\t0\t3\tt1\n"), (query, b"chrA\t0\t3\tq1\n")):
+        bed.parent.mkdir()
+        bed.write_bytes(gzip.compress(row))
+    anchors = tmp_path / "pairs.anchors"
+    anchors.write_text("t1\tq1\t10\n")
+    return AnalysisConfig(
+        anchors, "jcvi", target, query, tmp_path / "out", prefix, window_size=1, make_plot=False
+    )
+
+
+def test_long_gzip_snapshots_keep_distinct_sources_and_hashes(tmp_path):
+    name = stem_at_limit(tmp_path, ".bed.gz") + ".bed.gz"
+    config = calculation(tmp_path, "demo", name)
+    result = calculate_fractionation_bias(config)
+    assert result.genes_path.read_text().splitlines()[1:] == ["chr1\tt1\t1\tchrA\t1\tq1"]
+    summary = json.loads(result.summary_path.read_text())
+    for label, source in (("target_bed", config.target_bed), ("query_bed", config.query_bed)):
+        assert summary["inputs"][label] == {
+            "path": str(source.resolve()),
+            "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        }
+
+
+def test_long_font_and_short_input_snapshots(tmp_path):
+    font = tmp_path / (stem_at_limit(tmp_path, ".ttf", "λ") + ".ttf")
+    font.write_bytes(b"font fixture")
+    short = tmp_path / "input.bed"
+    short.write_bytes(b"short")
+    sources = {"bed": short, "font:0": font}
+    with analysis_run(tmp_path / "out", "demo", sources) as run:
+        copies = run.capture_inputs(sources)
+        assert copies["bed"] == run.staging_dir / "inputs" / "0-input.bed"
+        assert copies["font:0"].suffix == ".ttf"
+        assert copies["font:0"].read_bytes() == font.read_bytes()
+        assert not copies["font:0"].samefile(font)
+
+
+@pytest.mark.parametrize("reserve", [".report_windows.tsv", ".summary.json"])
+def test_rerun_with_long_prefix_preserves_public_names_and_lock(tmp_path, reserve):
+    # The larger reserve leaves room for ordinary staging, but not a summary backup.
+    prefix = stem_at_limit(tmp_path, reserve, "λ")
+    config = calculation(tmp_path, prefix)
+    output = config.output_dir.resolve()
+    lock = output / f".{prefix}.lock"
+    first = calculate_fractionation_bias(config)
+    locked_inode = lock.stat()
+    genes = first.genes_path.read_bytes()
+    first.genes_path.write_bytes(b"old table")
+    (output / f"{prefix}.plot.pdf").write_bytes(b"old plot")
+    with exclusive_output_lock(lock), pytest.raises(RuntimeError, match="Another analysis"):
+        with analysis_run(output, prefix, {}, synteny=True, force=True):
+            pytest.fail("force bypassed the lock")
+    result = calculate_fractionation_bias(config)
+    assert result.genes_path.read_bytes() == genes
+    assert result.summary_path == output / f"{prefix}.summary.json"
+    summary = json.loads(result.summary_path.read_text())
+    for label in ("genes", "windows"):
+        path = output / f"{prefix}.{label}.tsv"
+        assert summary["outputs"][label] == str(path)
+        assert summary["output_sha256"][label] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert os.path.samestat(locked_inode, lock.stat())
+    assert set(output.iterdir()) == {
+        lock,
+        result.genes_path,
+        result.windows_path,
+        result.summary_path,
+    }
 
 
 def compare_inputs(tmp_path):
@@ -256,13 +336,17 @@ def test_snapshot_destination_error_includes_original_path(tmp_path, monkeypatch
     assert str(source.resolve()) in str(caught.value)
 
 
+@pytest.mark.parametrize("long_name", [False, True])
 @pytest.mark.parametrize(
     ("data", "reason"),
     [(b"# header\ninvalid\n", "Expected 9 GFF columns"), (b"\xff", "UTF-8")],
 )
-def test_failed_comparison_names_original_input_in_cli_and_log(tmp_path, capsys, data, reason):
+def test_failed_comparison_names_original_input_in_cli_and_log(
+    tmp_path, capsys, data, reason, long_name
+):
     paths = compare_inputs(tmp_path)
-    source = tmp_path / "other" / paths["target_gff"].name
+    name = stem_at_limit(tmp_path, ".gff") + ".gff" if long_name else paths["target_gff"].name
+    source = tmp_path / "other" / name
     source.parent.mkdir()
     source.write_bytes(data)
     paths["query_gff"] = source
@@ -309,20 +393,24 @@ def test_compare_uses_frozen_source_and_rejects_late_mutation(tmp_path, monkeypa
     assert failure["inputs"]["source_target_cds"]["path"] == str(paths["target_cds"].resolve())
 
 
+@pytest.mark.parametrize("long_prefix", [False, True])
 @pytest.mark.parametrize("operation", ["backup", "install"])
-def test_commit_failure_restores_work_and_all_outputs(tmp_path, monkeypatch, operation):
+def test_commit_failure_restores_work_and_all_outputs(
+    tmp_path, monkeypatch, operation, long_prefix
+):
     from kffractbias import run as run_module
 
     output = tmp_path / "out"
     output.mkdir()
-    old_work = output / "demo.synteny"
+    prefix = stem_at_limit(output, ".summary.json") if long_prefix else "demo"
+    old_work = output / f"{prefix}.synteny"
     old_work.mkdir()
     (old_work / "marker").write_text("old work")
     for name in ("genes.tsv", "summary.json"):
-        (output / f"demo.{name}").write_text(f"old {name}")
+        (output / f"{prefix}.{name}").write_text(f"old {name}")
     replace = run_module.os.replace
     failed = False
-    final_summary = output / "demo.summary.json"
+    final_summary = output / f"{prefix}.summary.json"
 
     def fail_once(source, destination):
         nonlocal failed
@@ -335,29 +423,32 @@ def test_commit_failure_restores_work_and_all_outputs(tmp_path, monkeypatch, ope
         replace(source, destination)
 
     with pytest.raises(OSError, match="injected commit"):
-        with analysis_run(output, "demo", {}, synteny=True, force=True) as run:
+        with analysis_run(output, prefix, {}, synteny=True, force=True) as run:
             run.work_dir.mkdir()
             (run.work_dir / "marker").write_text("new work")
             staged = {}
             for name in ("genes.tsv", "summary.json"):
                 path = run.staging_dir / name
                 path.write_text("new")
-                staged[output / f"demo.{name}"] = path
+                staged[output / f"{prefix}.{name}"] = path
             monkeypatch.setattr(run_module.os, "replace", fail_once)
             run.commit(staged)
     assert failed
     assert (old_work / "marker").read_text() == "old work"
     for name in ("genes.tsv", "summary.json"):
-        assert (output / f"demo.{name}").read_text() == f"old {name}"
-    assert not list(output.glob(".demo.staging-*"))
+        assert (output / f"{prefix}.{name}").read_text() == f"old {name}"
+    assert not run.staging_dir.exists()
+    assert not list(output.glob(f".{prefix}.staging-*"))
 
 
-def test_failed_rollback_keeps_recovery_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("long_prefix", [False, True])
+def test_failed_rollback_keeps_recovery_files(tmp_path, monkeypatch, capsys, long_prefix):
     from kffractbias import run as run_module
 
     output = tmp_path / "out"
     output.mkdir()
-    final = output / "demo.genes.tsv"
+    prefix = stem_at_limit(output, ".summary.json") if long_prefix else "demo"
+    final = output / f"{prefix}.genes.tsv"
     final.write_text("old")
     replace = run_module.os.replace
 
@@ -366,15 +457,21 @@ def test_failed_rollback_keeps_recovery_files(tmp_path, monkeypatch):
             raise OSError("filesystem unavailable")
         replace(source, destination)
 
-    with pytest.raises(RecoveryRequired):
-        with analysis_run(output, "demo", {}) as run:
+    with pytest.raises(RecoveryRequired) as caught:
+        with analysis_run(output, prefix, {}) as run:
             staged = run.staging_dir / "new.tsv"
             staged.write_text("new")
             monkeypatch.setattr(run_module.os, "replace", fail_install_and_restore)
             run.commit({final: staged})
-    recovery = next(output.glob(".demo.staging-*"))
-    assert next(recovery.glob("backup-*")).read_text() == "old"
-    assert (recovery / "failure.json").is_file()
+    pattern = ".staging-*" if long_prefix else ".demo.staging-*"
+    (recovery,) = output.glob(pattern)
+    assert f"failed work retained at {recovery}" in capsys.readouterr().err
+    assert str(recovery) in str(caught.value)
+    backup = (
+        recovery / "backup-0" / final.name if long_prefix else recovery / f"backup-0-{final.name}"
+    )
+    assert backup.read_text() == "old"
+    assert json.loads((recovery / "failure.json").read_text())["error"] == str(caught.value)
 
 
 def test_force_cannot_remove_source_through_case_alias(tmp_path):

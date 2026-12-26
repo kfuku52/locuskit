@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -134,6 +135,35 @@ class RecoveryRequired(RuntimeError):
     """A rollback failed; never automatically delete the recovery directory."""
 
 
+def _fits_name(directory: Path, name: str) -> bool:
+    limit = os.pathconf(directory, "PC_NAME_MAX")
+    return limit == -1 or len(os.fsencode(name)) <= limit
+
+
+def _private_path(directory: Path, tag: str, name: str) -> Path:
+    """Keep the leaf intact for suffix-sensitive readers and manual recovery."""
+    tagged = f"{tag}-{name}"
+    if _fits_name(directory, tagged):
+        return directory / tagged
+    # Move the unique counter to its own component when the combined name won't fit.
+    slot = directory / tag
+    slot.mkdir()
+    return slot / name
+
+
+def _make_staging_dir(output_dir: Path, prefix: str) -> Path:
+    # Avoid repeating a large multibyte prefix in every staged result path.
+    stem = f".{prefix}.staging-"
+    if _fits_name(output_dir, stem):
+        try:
+            return Path(tempfile.mkdtemp(prefix=stem, dir=output_dir))
+        except OSError as exc:
+            # mkdtemp adds its own random suffix of unspecified length.
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+    return Path(tempfile.mkdtemp(prefix=".staging-", dir=output_dir))
+
+
 def commit_outputs(staged: dict[Path, Path | None], staging_dir: Path) -> None:
     backups: dict[Path, Path] = {}
     installed: dict[Path, Path] = {}
@@ -142,7 +172,7 @@ def commit_outputs(staged: dict[Path, Path | None], staging_dir: Path) -> None:
     try:
         for index, (final_path, staged_path) in enumerate(staged.items()):
             if final_path.exists():
-                backup = staging_dir / f"backup-{index}-{final_path.name}"
+                backup = _private_path(staging_dir, f"backup-{index}", final_path.name)
                 os.replace(final_path, backup)
                 backups[final_path] = backup
             if staged_path is not None:
@@ -239,7 +269,7 @@ class RunContext:
                 if not source.is_relative_to(self.staging_dir):
                     directory = self.staging_dir / "inputs"
                     directory.mkdir(exist_ok=True)
-                    frozen = directory / f"{len(self.inputs)}-{source.name}"
+                    frozen = _private_path(directory, str(len(self.inputs)), source.name)
                     try:
                         shutil.copyfile(source, frozen)
                     except OSError as exc:
@@ -331,7 +361,7 @@ def analysis_run(
                 raise ValueError(
                     f"Synteny work directory already exists: {work}; use --force to replace it"
                 )
-        staging = Path(tempfile.mkdtemp(prefix=f".{prefix}.staging-", dir=output_dir))
+        staging = _make_staging_dir(output_dir, prefix)
         run = RunContext(output_dir, prefix, staging, synteny)
         run._verify_lock = verify_lock
         run._destinations = destinations
