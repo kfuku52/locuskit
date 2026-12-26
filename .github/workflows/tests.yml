@@ -135,7 +135,13 @@ jobs:
       - name: Run JCVI/LAST integration test
         env:
           KFFRACTBIAS_RUN_INTEGRATION: "1"
-        run: uv run --no-sync python -m pytest -q tests/test_compare_integration.py
+        run: |
+          set -e
+          uv run --no-sync lastdb --version
+          uv run --no-sync lastal --version
+          uv run --no-sync makeblastdb -version
+          uv run --no-sync blastn -version
+          uv run --no-sync python -m pytest -q -rs tests/test_compare_integration.py
 
       - name: Audit locked integration environment
         # JCVI -> genomepy declares diskcache 5.6.3. The advisory has no fixed
