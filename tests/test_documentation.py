@@ -4,6 +4,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 from importlib.util import find_spec
+from operator import itemgetter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -123,6 +124,47 @@ def test_neighborhood_quick_start(tmp_path, monkeypatch, capsys):
     for args in commands:
         assert locuskit_main([arg.replace("$work/", str(tmp_path) + "/") for arg in args]) == 0
     assert "2 focal records, 4 neighbor records" in capsys.readouterr().out
+
+    locus = itemgetter("species_id", "assembly_id", "seqid", "gene_id", "start", "end", "strand")
+    assert [locus(row) for row in read_tsv(tmp_path / "loci.tsv")] == [
+        ("alpha", "alpha1", "chr1", "alpha_left", "100", "200", "+"),
+        ("alpha", "alpha1", "chr1", "alpha_focal", "300", "400", "+"),
+        ("alpha", "alpha1", "chr1", "alpha_right", "500", "600", "+"),
+        ("beta", "beta1", "chr1", "beta_left", "100", "200", "-"),
+        ("beta", "beta1", "chr1", "beta_focal", "300", "400", "-"),
+        ("beta", "beta1", "chr1", "beta_right", "500", "600", "-"),
+    ]
+
+    rows = read_tsv(tmp_path / "family.context.tsv")
+    for row in rows:
+        assert row["schema_version"] == "1"
+        assert row["group_method"] == "provided_groups"
+        assert row["evalue_cutoff"] == ""
+
+    focals = [row for row in rows if row["record_type"] == "focal"]
+    focal = itemgetter("focal_id", "strand", "start", "end")
+    assert [focal(row) for row in focals] == [
+        ("alpha_focal", "+", "300", "400"),
+        ("beta_focal", "-", "300", "400"),
+    ]
+    for row in focals:
+        assert row["status"] == "observed"
+        assert row["window"] == row["observed_upstream"] == row["observed_downstream"] == "1"
+        assert row["offset"] == row["neighbor_id"] == row["group_id"] == row["group_size"] == ""
+
+    neighbors = [row for row in rows if row["record_type"] == "neighbor"]
+    neighbor = itemgetter(
+        "focal_id", "offset", "neighbor_id", "start", "end", "strand", "group_id", "group_size"
+    )
+    assert [neighbor(row) for row in neighbors] == [
+        ("alpha_focal", "-1", "alpha_left", "100", "200", "+", "group1", "2"),
+        ("alpha_focal", "1", "alpha_right", "500", "600", "+", "group2", "2"),
+        ("beta_focal", "-1", "beta_right", "500", "600", "-", "group1", "2"),
+        ("beta_focal", "1", "beta_left", "100", "200", "-", "group2", "2"),
+    ]
+    for row in neighbors:
+        assert row["status"] == row["window"] == ""
+        assert row["observed_upstream"] == row["observed_downstream"] == ""
 
 
 def test_annotation_generator_and_documented_validation(tmp_path, monkeypatch, capsys):

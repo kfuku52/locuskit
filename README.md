@@ -25,9 +25,9 @@ required for end-to-end comparison.
 
 ## Try a gene neighborhood
 
-From the checkout root, use the bundled synthetic GFF3 annotations, focal-gene
-mapping and neighbor groups. The commands write their outputs to a temporary
-directory.
+From the checkout root, find the nearest upstream and downstream genes in the
+[synthetic alpha and beta inputs](examples/neighborhoods). The base installation
+is enough. The commands write to a temporary directory.
 
 ```bash
 work=$(mktemp -d)
@@ -37,24 +37,28 @@ locuskit neighbors --loci_tsv "$work/loci.tsv" --focal_tsv examples/neighborhood
 locuskit validate --in_file "$work/family.context.tsv" --focal_tsv examples/neighborhoods/mapping.tsv
 ```
 
-Validation reports two focal records and four neighbor records. The context
-TSV records genomic intervals, signed ranks relative to the focal strand,
-and observed coverage. Optional group assignments can come from a group table,
-precomputed DIAMOND hits, or a local DIAMOND run on the neighborhood proteins.
+Validation reports two focal records and four neighbor records. In
+`$work/loci.tsv`, `beta_right` follows `beta_focal` in coordinate order.
+In `$work/family.context.tsv` it is upstream (`offset=-1`) because
+`beta_focal` is on the reverse strand.
+[Check both tables against the worked example](docs/neighborhoods.md#read-the-quick-start-tables).
 
 | Task | Guide |
 | --- | --- |
-| Define inputs, interpret missing context, or add similarity groups | [Neighborhood formats](docs/neighborhoods.md) |
+| Prepare loci or add groups from a table, DIAMOND hits or proteins | [Neighborhood inputs](docs/neighborhoods.md#generate-and-validate) |
+| Extract neighbors across the origin of a plastid or mitochondrion | [Circular organelle genomes](docs/neighborhoods.md#circular-organelle-genomes) |
 | Convert to or from the GeneGalleon tree-plot TSV | [GeneGalleon interchange](docs/neighborhoods.md#use-existing-genegalleon-output) |
 | Run FractBias or migrate an existing `kffractbias` workflow | [FractBias user guide](docs/fractbias.md) |
 | Reproduce retention profiles from bundled BED and anchors | [Minimal FractBias example](examples/minimal/README.md) |
+| Compare two annotations or a genome to itself | [Synthetic annotation tutorial](examples/annotations/README.md) |
+| Compare copy profiles across analyses with `report` | [Comparison reports](docs/comparison.md) |
 | Find additional examples, methods, and troubleshooting | [Documentation index](docs/README.md) |
 
 ## FractBias example
 
 `locuskit fractbias` and the compatibility command `kffractbias` run the same
 analysis. The synthetic example shows sliding-window retention on two query
-chromosomes. [Reproduce the figures](examples/plots/README.md).
+chromosomes. [Reproduce the retention and comparison plots](examples/plots/README.md).
 
 ![Sliding-window retention profiles for two synthetic query chromosomes](examples/plots/retention.png)
 
@@ -66,5 +70,3 @@ cite the [original FractBias paper](https://doi.org/10.1093/bioinformatics/btw66
 LOCUSKIT uses the [MIT License](LICENSE), which retains the
 original FractBias copyright. See [Contributing](CONTRIBUTING.md), the
 [Changelog](CHANGELOG.md), and the [Security policy](SECURITY.md).
-
-For circular plastids and mitochondria, [declare replicon lengths to extract neighborhoods across the origin](docs/neighborhoods.md#circular-organelle-genomes).

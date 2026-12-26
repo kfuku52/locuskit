@@ -5,6 +5,45 @@ around each requested gene. It accepts precomputed homology groups or DIAMOND hi
 on a supplied protein FASTA. Coordinate-only extraction uses the Python standard library and the
 inherited FractBias annotation reader.
 
+## Read the quick-start tables
+
+In the [quick start](../README.md#try-a-gene-neighborhood), `$work/loci.tsv`
+lists three genes in coordinate order on `chr1` for each assembly in
+[genomes.tsv](../examples/neighborhoods/genomes.tsv). The
+[focal mapping](../examples/neighborhoods/mapping.tsv) selects the middle genes,
+`alpha_focal` (`+`) and `beta_focal` (`-`). Both span bases 300–400 (1-based,
+inclusive).
+
+In `$work/family.context.tsv` (context v1), find the two `record_type=focal` rows.
+Both have `status=observed`. The requested `window` and the actual counts
+(`observed_upstream`, `observed_downstream`) are all 1. Match the four
+`neighbor` rows to their focal rows by `focal_id`.
+
+| focal_id | offset | neighbor_id | start | end | group_id | group_size |
+| --- | ---: | --- | ---: | ---: | --- | ---: |
+| alpha_focal | -1 | alpha_left | 100 | 200 | group1 | 2 |
+| alpha_focal | 1 | alpha_right | 500 | 600 | group2 | 2 |
+| beta_focal | -1 | beta_right | 500 | 600 | group1 | 2 |
+| beta_focal | 1 | beta_left | 100 | 200 | group2 | 2 |
+
+`start`, `end` and `strand` describe the gene on that row. Each step in
+`offset` moves one gene along the **focal strand**, regardless of the distance
+in bases. On the reverse strand, `beta_right` at higher coordinates is upstream
+(rank `-1`) and `beta_left` at lower coordinates is downstream (rank `1`).
+
+With `--groups_tsv` (`group_method=provided_groups`), `group_size` counts
+distinct `(species_id, gene_id)` pairs per group in the full
+[groups.tsv](../examples/neighborhoods/groups.tsv), including members outside
+the window. A neighbor with a blank `group_id` is present but unassigned.
+
+Coverage cells are blank on neighbor rows. On a focal row, `0` means no
+annotated neighbor on that side. A blank count means coverage is unknown,
+as with [`orientation_unknown`](#shared-context-v1). Neither proves gene loss.
+
+Keep the context TSV. [`export-legacy`](#use-existing-genegalleon-output)
+writes only grouped neighbors (all four here), dropping focal rows, ungrouped
+neighbors, coordinates, status, window and coverage.
+
 ## Generate and validate
 
 A genome manifest has the tab-separated columns species_id, assembly_id and
@@ -170,17 +209,7 @@ mapping covers older tables without a species column and adds missing focal
 records with legacy_unknown status. The legacy export contains only grouped
 neighbors, which the existing tree_plot reader can use directly.
 
-## FractBias compatibility
-
-The LOCUSKIT distribution includes the kffractbias Python package and legacy
-command. Use locuskit fractbias with the existing subcommands and options.
-Applications that inspect the old distribution metadata can install the
-metadata-only project under compat/kffractbias alongside LOCUSKIT. In a migration
-environment, remove the previous full kffractbias distribution before installing
-LOCUSKIT and its metadata shim so that a single wheel owns the Python files.
-The [FractBias user guide](fractbias.md) describes the analyses and citation.
-
-### Circular organelle genomes
+## Circular organelle genomes
 
 Pass `--replicons_tsv replicons.tsv` to `locuskit loci`. Supply one row per
 annotated replicon with columns `species_id`, `assembly_id`, `seqid`,
@@ -210,3 +239,13 @@ upstream rank is -1.
 Tables containing circular positions use context schema 2, which adds
 `circular_length`; the command continues to read and write schema 1 for
 ordinary linear neighborhoods.
+
+## FractBias compatibility
+
+The LOCUSKIT distribution includes the kffractbias Python package and legacy
+command. Use locuskit fractbias with the existing subcommands and options.
+Applications that inspect the old distribution metadata can install the
+metadata-only project under compat/kffractbias alongside LOCUSKIT. In a migration
+environment, remove the previous full kffractbias distribution before installing
+LOCUSKIT and its metadata shim so that a single wheel owns the Python files.
+The [FractBias user guide](fractbias.md) describes the analyses and citation.
