@@ -459,3 +459,19 @@ def test_palette_is_anchored_to_input_labels_when_evidence_is_filtered(tmp_path)
         assert value == a["series_colours"]["a"][label]
     assert b["all_profiles_scale"] == "normalised"  # Backwards-compatible default.
     assert json.loads(json.dumps(b))["legend"] == "none"
+
+
+def test_filtered_mapping_labels_keep_palette_positions_and_overrides(tmp_path):
+    item, rows = inputs(tmp_path, series_count=3)
+    mapping = tmp_path / "mapping.tsv"
+    mapping.write_text(
+        "gene_id\tgroup_id\tcopy\tsegment_id\n"
+        "g2\tall\tq2\ts2\ng3\tall\tq3\ts3\n"
+        "g1\tother\tA\ts1\ng4\tother\tB\ts4\n"
+    )
+    filtered = [r for r in rows if r["target_seqid"] == "chr2"]
+    config = {"dpi": 72, "series_colours": {"a": {"B": "navy"}}}
+    result = render(tmp_path, replace(item, mapping_file=mapping), filtered, config)
+    # Both absent copies precede q2 in the palette, even though only B has an override.
+    assert result["series_colours"]["a"] == {"B": "#000080", "q2": "#2ca02c", "q3": "#d62728"}
+    assert result["unused_series_colour_labels"] == {"a": ["B"]}

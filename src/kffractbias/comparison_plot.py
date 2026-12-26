@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .comparison import ComparisonInput, _font_files, _PlotConfigError, table
+from .comparison import ComparisonInput, _font_files, _PlotConfigError, _table_rows
 from .io import natural_key, read_bed, sha256_file
 
 
@@ -156,8 +156,10 @@ def plot_comparison(
             {g.seqid for g in read_bed(item.query_bed)}
             if item.mapping_file is None
             else {
-                r["copy"]
-                for r in table(item.mapping_file, {"gene_id", "group_id", "copy", "segment_id"})
+                row["copy"]
+                for _, row in _table_rows(
+                    item.mapping_file, {"gene_id", "group_id", "copy", "segment_id"}
+                )
             }
         )
         requested = overrides.get(item.analysis_id, {})
