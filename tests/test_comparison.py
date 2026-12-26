@@ -217,6 +217,15 @@ def test_duplicate_fragment_hits_are_one_copy(tmp_path):
     _, loci, _ = build_loci(item, minimum_anchors=2, trim=0)
     assert loci[0]["retained_copies"] == 2
     assert loci[0]["copies"]["G1:A"] == 1
+    assert loci[0]["segments"]["G1:A"] == ["first_1_A:first_1_A"]
+
+    # The extra fragment spans rank 3 but has no hit there.
+    item.synteny_file.write_text(item.synteny_file.read_text() + "t1_5\textra\t100\n")
+    _, masked, _ = build_loci(item, minimum_anchors=2, trim=0)
+    _, raw, _ = build_loci(item, minimum_anchors=2, trim=0, raw=True)
+    assert masked[2]["segments"]["G1:A"] == ["extra_fragment:extra_fragment", "first_1_A:first_1_A"]
+    assert raw[2]["segments"]["G1:A"] == ["first_1_A:first_1_A"]
+    assert masked[2]["retained_copies"] == raw[2]["retained_copies"] == 1
 
 
 def test_missing_copy_is_unknown_and_shared_windows_keep_one_denominator(tmp_path):
@@ -250,6 +259,20 @@ def test_ambiguous_local_groups_are_not_pooled(tmp_path):
     _, loci, audit = build_loci(item, minimum_anchors=2, trim=0)
     assert all(not r["callable"] for r in loci[:6])
     assert audit["ambiguous_loci"] == 6
+
+    _, raw, audit = build_loci(item, minimum_anchors=2, trim=0, raw=True)
+    assert all(r["callable"] and not r["group_id"] and r["ambiguous_groups"] == 2 for r in raw[:6])
+    assert raw[0]["retained_copies"] == 4
+    assert audit["ambiguous_loci"] == 6
+    assert audit["above_expected_copy_loci"] == 4
+
+
+def test_native_raw_interiors_are_counted_without_assigning_groups(tmp_path):
+    item = replace(fixture(tmp_path), mapping_file=None)
+    _, loci, audit = build_loci(item, minimum_anchors=2, trim=0, raw=True)
+    assert audit["callable_interiors"] == 4
+    assert all(r["callable"] and not r["group_id"] for r in loci)
+    assert loci[0]["copies"] == {"all:first_1_A": 1, "all:first_1_B": 1}
 
 
 def test_syntenic_denominator_is_intersection_and_does_not_cross_chromosomes(tmp_path):

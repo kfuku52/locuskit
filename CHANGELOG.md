@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reduce peak memory when building FractBias report loci by keeping only the
+  segment details needed for each mode and releasing evidence as rows are built.
 - Reduce peak memory for shared and pairwise FractBias `report --no-plot`
   runs by writing and counting each window as it is calculated.
 - Resolve deep GFF parent chains without hitting Python's recursion limit

@@ -10,7 +10,7 @@ import csv
 import json
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Set
 from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
@@ -85,7 +85,7 @@ def read_manifest(path: Path) -> list[ComparisonInput]:
     return result
 
 
-def anchor_blocks(path: Path, target: set[str], query: set[str]) -> Iterator[list[tuple[str, str]]]:
+def anchor_blocks(path: Path, target: Set[str], query: Set[str]) -> Iterator[list[tuple[str, str]]]:
     if target & query:
         raise ValueError("Target and query gene identifiers must be disjoint")
     block: list[tuple[str, str]] = []
@@ -113,7 +113,7 @@ def build_loci(
     item: ComparisonInput, *, minimum_anchors: int = 10, trim: int = 5, raw: bool = False
 ) -> tuple[tuple[Gene, ...], list[dict[str, Any]], dict[str, int]]:
     target = read_bed(item.target_bed)
-    query = {g.gene_id: g for g in read_bed(item.query_bed)}
+    query = {g.gene_id: g.seqid for g in read_bed(item.query_bed)}
     ranks = {}
     chromosomes: dict[str, list[str]] = defaultdict(list)
     for locus in target:
@@ -135,14 +135,18 @@ def build_loci(
         if any(len(v) != item.expected_copies for v in labels.values()):
             raise ValueError("Every mapped group must contain expected_copies distinct labels")
     elif raw:
-        mapping = {g: ("all", v.seqid, v.seqid) for g, v in query.items()}
+        mapping = {g: ("all", seqid, seqid) for g, seqid in query.items()}
     else:
         raise ValueError("A copy mapping is required for callable profiles")
-    called: dict[str, Any] = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
-    detected: dict[str, Any] = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+    # Masked rows report interior segments and only need hit presence per copy.
+    # Raw rows report hit segments and only need copy membership for callability.
+    by_copy: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    by_segment: dict[str, dict[str, dict[str, set[str]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(set))
+    )
     segment_origins: dict[tuple[str, str, str], tuple[str, str]] = {}
     anchors = unassigned = interiors = 0
-    for block in anchor_blocks(item.synteny_file, set(ranks), set(query)):
+    for block in anchor_blocks(item.synteny_file, ranks.keys(), query.keys()):
         buckets: dict[tuple[str, str, str, str], set[int]] = defaultdict(set)
         for ref, gene in set(block):
             anchors += 1
@@ -151,12 +155,15 @@ def build_loci(
                 continue
             group, copy, segment = mapping[gene]
             # Segment identifiers are scoped to a native query sequence.
-            origin = query[gene].seqid, segment
+            origin = query[gene], segment
             segment = ":".join(origin)
             if segment_origins.setdefault((group, copy, segment), origin) != origin:
                 raise ValueError(f"Ambiguous sequence and segment identifier: {segment!r}")
             chrom, rank = ranks[ref]
-            detected[ref][group][copy].add(segment)
+            if raw:
+                by_segment[ref][group][copy].add(segment)
+            else:
+                by_copy[ref][group].add(copy)
             buckets[group, copy, chrom, segment].add(rank)
         for (group, copy, chrom, segment), rr in buckets.items():
             if len(rr) < minimum_anchors:
@@ -165,26 +172,38 @@ def build_loci(
             if lo > hi:
                 continue
             interiors += 1
+            if not labels:
+                # Native raw reports audit interiors but have no assigned groups.
+                continue
             for ref in chromosomes[chrom][lo : hi + 1]:
-                called[ref][group][copy].add(segment)
+                if raw:
+                    by_copy[ref][group].add(copy)
+                else:
+                    by_segment[ref][group][copy].add(segment)
     if not anchors:
         raise ValueError("No JCVI anchors")
+    mapped_query_genes, query_genes = len(mapping), len(query)
+    del mapping, query, segment_origins, chromosomes, block, buckets
     loci: list[dict[str, Any]] = []
     for locus in target:
         ref = locus.gene_id
-        local_calls = called.get(ref, {})
-        local_hits = detected.get(ref, {})
-        candidates = [g for g, copies in local_calls.items() if copies.keys() == labels.get(g)]
+        local_copies = by_copy.pop(ref, {})
+        local_segments = by_segment.pop(ref, {})
+        calls = local_copies if raw else local_segments
+        # All calls come from the validated copy labels for their group.
+        candidates = [g for g, copies in calls.items() if len(copies) == item.expected_copies]
         group = candidates[0] if len(candidates) == 1 else ""
         if raw:
             segments = {
-                f"{g}:{c}": sorted(s) for g, copies in local_hits.items() for c, s in copies.items()
+                f"{g}:{c}": sorted(s)
+                for g, copies in local_segments.items()
+                for c, s in copies.items()
             }
             values = dict.fromkeys(segments, 1)
         elif group:
-            hits = local_hits.get(group, {})
+            hits = local_copies.get(group, ())
             values = {f"{group}:{c}": int(c in hits) for c in sorted(labels[group])}
-            segments = {f"{group}:{c}": sorted(s) for c, s in local_calls[group].items()}
+            segments = {f"{group}:{c}": sorted(s) for c, s in local_segments[group].items()}
         else:
             values, segments = {}, {}
         loci.append(
@@ -205,8 +224,8 @@ def build_loci(
         "anchors": anchors,
         "unassigned_anchors": unassigned,
         "callable_interiors": interiors,
-        "mapped_query_genes": len(mapping),
-        "query_genes": len(query),
+        "mapped_query_genes": mapped_query_genes,
+        "query_genes": query_genes,
         "ambiguous_loci": sum(bool(r["ambiguous_groups"]) for r in loci),
         "above_expected_copy_loci": sum(r["retained_copies"] > item.expected_copies for r in loci),
     }
