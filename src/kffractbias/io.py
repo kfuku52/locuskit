@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import re
 import shlex
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -88,12 +89,20 @@ ATTRIBUTE_PRIORITY = (
 @contextmanager
 def open_text(path: str | Path) -> Iterator[TextIO]:
     path = Path(path)
-    if path.suffix == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            yield handle
-    else:
-        with path.open("r", encoding="utf-8") as handle:
-            yield handle
+    try:
+        if path.suffix == ".gz":
+            with gzip.open(path, "rt", encoding="utf-8") as handle:
+                yield handle
+        else:
+            with path.open("r", encoding="utf-8") as handle:
+                yield handle
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Invalid UTF-8 in {path}: {exc}") from exc
+    except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        if path.suffix != ".gz":
+            raise
+        problem = "Truncated" if isinstance(exc, EOFError) else "Invalid"
+        raise ValueError(f"{problem} gzip input {path}: {exc}") from exc
 
 
 def natural_key(value: str) -> tuple[object, ...]:

@@ -1,3 +1,4 @@
+import errno
 import json
 import multiprocessing
 import os
@@ -158,6 +159,45 @@ def test_input_snapshot_rejects_changes_during_copy(tmp_path, monkeypatch):
         with analysis_run(tmp_path / "out", "demo", {"source": source}):
             pytest.fail("changing source accepted")
     assert not list((tmp_path / "out").glob(".demo.staging-*"))
+
+
+def test_snapshot_destination_error_includes_original_path(tmp_path, monkeypatch):
+    source = tmp_path / "input.bed"
+    source.write_text("chr1\t0\t3\tt1\n")
+
+    def fail_copy(src, dest):
+        raise OSError(errno.ENAMETOOLONG, "File name too long", str(dest))
+
+    monkeypatch.setattr("kffractbias.run.shutil.copyfile", fail_copy)
+    with pytest.raises(OSError, match="File name too long") as caught:
+        with analysis_run(tmp_path / "out", "demo", {"target": source}):
+            pytest.fail("snapshot failed")
+    assert caught.value.errno == errno.ENAMETOOLONG
+    assert str(source.resolve()) in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [(b"# header\ninvalid\n", "Expected 9 GFF columns"), (b"\xff", "UTF-8")],
+)
+def test_failed_comparison_names_original_input_in_cli_and_log(tmp_path, capsys, data, reason):
+    paths = compare_inputs(tmp_path)
+    source = tmp_path / "other" / paths["target_gff"].name
+    source.parent.mkdir()
+    source.write_bytes(data)
+    paths["query_gff"] = source
+    output = tmp_path / "out"
+    assert main(compare_args(paths, output) + ["--keep-failed-work"]) == 2
+    stderr = capsys.readouterr().err
+    (staging,) = output.glob(".demo.staging-*")
+    assert f"failed work retained at {staging}" in stderr
+    failure = json.loads((staging / "failure.json").read_text())
+    message = failure["error"]
+    assert f"kffractbias: error: {message}" in stderr
+    assert reason in message and str(source.resolve()) in message
+    assert str(staging) not in message
+    if reason != "UTF-8":
+        assert f"{source.resolve()}:2" in message
 
 
 def test_compare_uses_frozen_source_and_rejects_late_mutation(tmp_path, monkeypatch, capsys):

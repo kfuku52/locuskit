@@ -12,6 +12,9 @@ checkout separate from biological inputs and generated output directories.
 | Missing `lastal` / `lastdb` | Install LAST and put both executables on PATH. They are not Python packages installed by uv/pip. |
 | Missing `blastn` / `makeblastdb` | Install NCBI BLAST+ and put both executables on PATH, then use `--aligner blast`. |
 | `--blast-task requires --aligner blast` | A task override only applies to BLAST. The default BLAST task is `blastn`. |
+| FractBias cannot access an input | Check the named option and path, including parent directories and symlink targets. Supply a readable regular file. |
+| Invalid or truncated gzip input | Test the named file with `gzip -t`. Replace an incomplete or damaged copy. If it is plain text, remove the `.gz` suffix. |
+| Invalid UTF-8 | Check the encoding of the named [text input](formats.md), after decompression for `.gz` files. Export it again as UTF-8. |
 | Only part of CDS input maps to GFF | Check that FASTA IDs match the intended GFF feature/attribute and that the annotations belong to this FASTA. Feature/attribute overrides must be supplied together. |
 | Multiple mapped isoforms of a locus | Use representative CDS input, `--isoform-policy longest`, or an intentional `all` policy. Do not relax the mapping fraction to address isoforms. |
 | Unknown or overlapping pairwise gene IDs | Keep IDs consistent across FASTA/GFF/BED/anchors and disjoint between genomes. |

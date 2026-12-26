@@ -1,8 +1,12 @@
+import gzip
+import json
 from pathlib import Path
 
 import pytest
 
 from kffractbias.cli import build_parser, main
+from kffractbias.comparison import comparison_report
+from locuskit.cli import main as locuskit_main
 
 
 def write(path: Path, text: str) -> Path:
@@ -11,8 +15,6 @@ def write(path: Path, text: str) -> Path:
 
 
 def test_calculate_reuses_self_anchors_without_alignment(tmp_path, capsys):
-    import json
-
     bed = write(tmp_path / "self.bed", "chr1\t0\t3\tg1\nchr2\t0\t3\tg2\n")
     anchors = write(tmp_path / "self.anchors", "g1\tg2\t10\ng2\tg1\t10\n")
     output = tmp_path / "out"
@@ -57,8 +59,6 @@ def test_formats_cli(capsys):
 
 
 def test_truncated_gzip_reports_input_error(tmp_path, capsys):
-    import gzip
-
     bed = tmp_path / "self.bed.gz"
     bed.write_bytes(gzip.compress(b"chr1\t0\t3\tg1\n")[:-4])
     anchors = write(tmp_path / "pairs", "g1\tg2\n")
@@ -80,8 +80,162 @@ def test_truncated_gzip_reports_input_error(tmp_path, capsys):
         )
         == 2
     )
-    assert "kffractbias: error:" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "kffractbias: error:" in error
+    assert str(bed.resolve()) in error and "gzip" in error
+    assert "Compressed file ended" in error
     assert not (tmp_path / "kffractbias.summary.json").exists()
+
+
+def test_corrupt_anchor_stream_preserves_results_and_allows_rerun(tmp_path, capsys):
+    target = write(tmp_path / "target.bed", "chr1\t0\t3\tt1\n")
+    query = write(tmp_path / "query.bed", "chrA\t0\t3\tq1\n")
+    anchors = write(tmp_path / "pairs", "t1\tq1\n")
+    output = tmp_path / "out"
+    args = [
+        "calculate",
+        "--target-bed",
+        str(target),
+        "--query-bed",
+        str(query),
+        "--output-dir",
+        str(output),
+        "--no-plot",
+        "--window-size",
+        "1",
+        "--synteny",
+    ]
+    assert main([*args, str(anchors)]) == 0
+    previous = {p: p.read_bytes() for p in output.glob("kffractbias.*")}
+    assert len(previous) == 3
+    capsys.readouterr()
+
+    compressed = tmp_path / "pairs.gz"
+    valid = gzip.compress(anchors.read_bytes())
+    # The first member passes auto-detection. The next has a reserved DEFLATE block type.
+    compressed.write_bytes(valid + valid[:10] + b"\x07" + bytes(8))
+    for entry, prefix in [(main, []), (locuskit_main, ["fractbias"])]:
+        assert entry([*prefix, *args, str(compressed)]) == 2
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert "kffractbias: error:" in captured.err and "gzip" in captured.err
+        assert str(compressed.resolve()) in captured.err
+        assert "Traceback" not in captured.err and ".staging-" not in captured.err
+        assert not list(output.glob(".kffractbias.staging-*"))
+        assert {p: p.read_bytes() for p in previous} == previous
+
+    compressed.write_bytes(valid)
+    assert locuskit_main(["fractbias", *args, str(compressed)]) == 0
+    for path, data in previous.items():
+        if path.suffix == ".tsv":
+            assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_validate_identifies_invalid_utf8_in_annotation(tmp_path, capsys, compressed):
+    cds = write(tmp_path / "genes.fa", ">t1\nATG\n")
+    gff = tmp_path / ("genes.gff.gz" if compressed else "genes.gff")
+    gff.write_bytes(gzip.compress(b"\xff") if compressed else b"\xff")
+    args = [
+        "fractbias",
+        "validate",
+        "--target-cds",
+        str(cds),
+        "--target-gff",
+        str(gff),
+        "--query-cds",
+        str(cds),
+        "--query-gff",
+        str(gff),
+    ]
+    assert locuskit_main(args) == 2
+    error = capsys.readouterr().err
+    assert "kffractbias: error:" in error and "UTF-8" in error
+    assert str(gff) in error and "invalid start byte" in error
+
+
+@pytest.mark.parametrize("option", ["--manifest", "--output-dir"])
+def test_unresolvable_home_is_an_argument_error(capsys, monkeypatch, option):
+    def fail_expansion(path):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "expanduser", fail_expansion)
+    value = "~unknown/files"
+    with pytest.raises(SystemExit) as caught:
+        main(["report", option, value])
+    assert caught.value.code == 2
+    error = capsys.readouterr().err
+    assert f"argument {option}" in error and value in error
+    assert "Could not determine home directory" in error
+
+
+def test_input_path_must_resolve_through_existing_directories(tmp_path, capsys):
+    manifest = write(tmp_path / "manifest.tsv", "invalid\n")
+    missing = tmp_path / "missing" / ".." / manifest.name
+    with pytest.raises(SystemExit) as caught:
+        locuskit_main(
+            ["fractbias", "report", "--manifest", str(missing), "--output-dir", str(tmp_path)]
+        )
+    assert caught.value.code == 2
+    assert f"argument --manifest: file not found: {missing}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["directory", "loop"])
+def test_invalid_input_path_reports_the_option_and_cause(tmp_path, capsys, kind):
+    path = tmp_path / "manifest"
+    if kind == "directory":
+        path.mkdir()
+        reason = "not a regular file"
+    else:
+        path.symlink_to(path.name)
+        reason = "cannot access"
+    with pytest.raises(SystemExit) as caught:
+        main(["report", "--manifest", str(path), "--output-dir", str(tmp_path)])
+    assert caught.value.code == 2
+    error = capsys.readouterr().err
+    assert "argument --manifest" in error and reason in error and str(path) in error
+
+
+@pytest.mark.parametrize(
+    ("contents", "cause"), [(b"\xff", UnicodeDecodeError), (b"{", json.JSONDecodeError)]
+)
+def test_report_identifies_unreadable_plot_config(tmp_path, capsys, contents, cause):
+    manifest = write(
+        tmp_path / "report.tsv",
+        "analysis_id\tspecies\texpected_copies\ttarget_bed\tquery_bed\tsynteny_file\n"
+        "a\tA\t1\tt.bed\tq.bed\tpairs\n",
+    )
+    config = tmp_path / "style.json"
+    config.write_bytes(contents)
+    with pytest.raises(ValueError) as caught:
+        comparison_report(manifest, tmp_path, plot_config_file=config)
+    assert isinstance(caught.value.__cause__, cause)
+    assert str(config) in str(caught.value)
+
+    args = ["report", "--manifest", str(manifest), "--output-dir", str(tmp_path)]
+    assert main([*args, "--plot-config", str(config)]) == 2
+    error = capsys.readouterr().err
+    assert f"kffractbias: error: {caught.value.__cause__}" in error
+    assert f"(check --plot-config {config.resolve()} for valid UTF-8 JSON)" in error
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+        json.JSONDecodeError("Unexpected value", "?", 0),
+    ],
+)
+def test_report_does_not_blame_plot_config_for_other_errors(tmp_path, capsys, monkeypatch, failure):
+    def fail_manifest(path):
+        raise failure
+
+    monkeypatch.setattr("kffractbias.comparison.read_manifest", fail_manifest)
+    manifest = write(tmp_path / "report.tsv", "")
+    config = write(tmp_path / "style.json", "{}")
+    args = ["fractbias", "report", "--manifest", str(manifest), "--output-dir", str(tmp_path)]
+    assert locuskit_main([*args, "--plot-config", str(config)]) == 2
+    assert capsys.readouterr().err.strip() == f"kffractbias: error: {failure}"
 
 
 @pytest.mark.parametrize(

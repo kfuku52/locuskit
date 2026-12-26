@@ -1,4 +1,5 @@
 import gzip
+import zlib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -8,6 +9,7 @@ from kffractbias.io import (
     Gene,
     annotation_locus_order,
     annotation_to_genes,
+    open_text,
     read_bed,
     read_fasta_ids,
     read_jcvi_pairs,
@@ -19,6 +21,32 @@ from kffractbias.jcvi import prepare_genome
 def write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize(
+    ("contents", "cause"),
+    [
+        (b"plain text", gzip.BadGzipFile),
+        (gzip.compress(b"")[:10] + b"\x07" + bytes(8), zlib.error),
+        (gzip.compress(b"chr1\t0\t3\tg1\n")[:-1], EOFError),
+    ],
+)
+def test_gzip_read_error_includes_path_and_reason(tmp_path, contents, cause):
+    path = tmp_path / "input.bed.gz"
+    path.write_bytes(contents)
+    with pytest.raises(ValueError, match="gzip") as caught:
+        read_bed(path)
+    assert str(path) in str(caught.value)
+    assert isinstance(caught.value.__cause__, cause)
+    assert str(caught.value.__cause__) in str(caught.value)
+
+
+def test_open_text_leaves_consumer_errors_alone(tmp_path):
+    path = write(tmp_path / "input.bed", "chr1\t0\t3\tg1\n")
+    with pytest.raises(EOFError, match="consumer"):
+        with open_text(path) as handle:
+            assert handle.read() == path.read_text()
+            raise EOFError("consumer")
 
 
 def test_annotation_mapping_detects_feature_and_attribute(tmp_path):

@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Report corrupt gzip streams, invalid UTF-8 and inaccessible input paths
+  through both FractBias commands. Identify the source file in diagnostics
+  for private input copies.
 - Protect neighborhood and GeneGalleon inputs and existing outputs when paths
   traverse missing directories or symbolic links. Reject non-regular output
   files and report corrupt gzip streams as CLI errors.

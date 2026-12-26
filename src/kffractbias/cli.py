@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import re
+import stat
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -27,15 +28,26 @@ from .jcvi import (
 from .run import RunContext, analysis_run, validate_prefix
 
 
+def _resolve_path(value: str, *, require_file: bool) -> Path:
+    try:
+        path = Path(value).expanduser()
+        # Check the supplied path before resolving away components such as missing/..
+        if require_file and not stat.S_ISREG(path.stat().st_mode):
+            raise argparse.ArgumentTypeError(f"not a regular file: {value}")
+        return path.resolve(strict=require_file)
+    except FileNotFoundError as exc:
+        raise argparse.ArgumentTypeError(f"file not found: {value}") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        raise argparse.ArgumentTypeError(f"cannot access {value}: {reason}") from exc
+
+
 def _path(value: str) -> Path:
-    path = Path(value).expanduser().resolve()
-    if not path.is_file():
-        raise argparse.ArgumentTypeError(f"file not found: {value}")
-    return path
+    return _resolve_path(value, require_file=True)
 
 
 def _output_path(value: str) -> Path:
-    return Path(value).expanduser().resolve()
+    return _resolve_path(value, require_file=False)
 
 
 def _prefix(value: str) -> str:

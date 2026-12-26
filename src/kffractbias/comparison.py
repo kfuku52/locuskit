@@ -344,7 +344,12 @@ def comparison_report(
         if plot_config is not None:
             raise ValueError("Specify a plot configuration object or file, not both")
         config_digest = sha256_file(plot_config_file)
-        plot_config = json.loads(plot_config_file.read_text(encoding="utf-8"))
+        try:
+            plot_config = json.loads(plot_config_file.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"{exc} (check --plot-config {plot_config_file} for valid UTF-8 JSON)"
+            ) from exc
         if not isinstance(plot_config, dict):
             raise ValueError("Plot configuration must be an object")
         sources["plot_config"] = plot_config_file.resolve()

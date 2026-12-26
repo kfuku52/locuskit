@@ -172,6 +172,20 @@ class RunContext:
             return value.replace(str(self.work_dir), str(self.final_work_dir))
         return value
 
+    def _source_error(self, error: BaseException) -> BaseException:
+        # Parsers report a full path, often followed by a line number. Only
+        # translate known copies, never generated work or rollback locations.
+        if type(error) is not ValueError:
+            return error
+        message = str(error)
+        for source, frozen in self._snapshots.items():
+            if source == frozen:
+                continue
+            before, match, after = message.partition(str(frozen))
+            if match and before.endswith(" ") and (not after or after.startswith((":", " ("))):
+                return ValueError(f"{before}{source}{after}")
+        return error
+
     def capture_inputs(self, inputs: Mapping[str, Path]) -> dict[str, Path]:
         """Freeze outside sources; watch already-private generated inputs."""
         self.require_active(self.output_dir, self.prefix)
@@ -193,7 +207,13 @@ class RunContext:
                     directory = self.staging_dir / "inputs"
                     directory.mkdir(exist_ok=True)
                     frozen = directory / f"{len(self.inputs)}-{source.name}"
-                    shutil.copyfile(source, frozen)
+                    try:
+                        shutil.copyfile(source, frozen)
+                    except OSError as exc:
+                        if exc.filename != str(frozen):
+                            raise
+                        reason = f"Could not snapshot input {source}: {exc.strerror}"
+                        raise OSError(exc.errno, reason, exc.filename) from exc
                     if sha256_file(frozen) != expected or sha256_file(source) != expected:
                         raise RuntimeError(f"Input files changed while taking a snapshot: {label}")
                 self._snapshots[source] = frozen
@@ -281,6 +301,7 @@ def analysis_run(
                 run.capture_inputs(sources)
             yield run
         except BaseException as exc:
+            diagnostic = run._source_error(exc)
             retain = keep_failed_work or isinstance(exc, RecoveryRequired)
             if retain:
                 # Keep this run's directory under its unique name, including any
@@ -289,7 +310,7 @@ def analysis_run(
                     (staging / "failure.json").write_text(
                         json.dumps(
                             {
-                                "error": str(exc),
+                                "error": str(diagnostic),
                                 "inputs": run.inputs,
                                 "timings_seconds": run.timings,
                             },
@@ -302,6 +323,8 @@ def analysis_run(
                 except OSError as log_error:
                     print(f"kffractbias: could not write failure log: {log_error}", file=sys.stderr)
                 print(f"kffractbias: failed work retained at {staging}", file=sys.stderr)
+            if diagnostic is not exc:
+                raise diagnostic from exc
             raise
         finally:
             run._active = False
