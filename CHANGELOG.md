@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reduce memory use in `neighbors` and `neighbors-batch` by reusing species,
+  assembly and contig names and indexing only contigs with requested genes.
 - Handle long FractBias input and result filenames during snapshots, staging
   and reruns. Long prefixes can use a shorter private directory name while
   results and locks keep their original paths.

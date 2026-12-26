@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
@@ -23,9 +23,17 @@ PositionIndex = dict[GeneKey, tuple[list[Locus], int]]
 
 
 def _index(loci: list[Locus], wanted: set[GeneKey]) -> tuple[PositionIndex, set[str]]:
-    contigs: dict[tuple[str, str], list[Locus]] = defaultdict(list)
+    annotated_species: set[str] = set()
+    contigs: dict[tuple[str, str], list[Locus]] = {}
     for locus in loci:
-        contigs[locus.species_id, locus.seqid].append(locus)
+        annotated_species.add(locus.species_id)
+        if (locus.species_id, locus.gene_id) in wanted:
+            contigs[locus.species_id, locus.seqid] = []
+    # Include every neighbor on a focal contig, even those preceding the focal in the file.
+    for locus in loci:
+        contig = contigs.get((locus.species_id, locus.seqid))
+        if contig is not None:
+            contig.append(locus)
     positions: PositionIndex = {}
     for contig in contigs.values():
         contig.sort(key=lambda loc: (loc.start, loc.end, loc.gene_id))
@@ -33,7 +41,7 @@ def _index(loci: list[Locus], wanted: set[GeneKey]) -> tuple[PositionIndex, set[
             key = locus.species_id, locus.gene_id
             if key in wanted:
                 positions[key] = contig, index
-    return positions, {species for species, _ in contigs}
+    return positions, annotated_species
 
 
 def extract(

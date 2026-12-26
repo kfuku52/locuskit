@@ -43,8 +43,8 @@ def read_focals(path: Path) -> dict[str, str]:
 
 def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
     loci: list[Locus] = []
-    seen: set[tuple[str, str]] = set()
-    assemblies: dict[str, str] = {}
+    by_species: dict[str, tuple[str, str, str | set[str]]] = {}
+    seqids: dict[str, str] = {}
     replicons: dict[tuple[str, str, str], tuple[str, int]] = {}
     with open_table(path, LOCUS_COLUMNS) as (header, rows):
         extended = bool(set(REPLICON_COLUMNS).intersection(header))
@@ -76,26 +76,37 @@ def read_loci(path: Path, species: set[str] | None = None) -> list[Locus]:
                 contig = row["species_id"], row["assembly_id"], row["seqid"]
                 if replicons.setdefault(contig, (topology, length)) != (topology, length):
                     raise ValueError(f"{path}: inconsistent replicon metadata for {contig}")
-            locus = Locus(
-                identifier(row["species_id"], "species_id"),
-                identifier(row["assembly_id"], "assembly_id"),
-                identifier(row["gene_id"], "gene_id"),
-                identifier(row["seqid"], "seqid"),
-                integer(row["start"], "start", minimum=1),
-                integer(row["end"], "end", minimum=1),
-                row["strand"],
-                length if topology == "circular" else None,
-            )
-            if locus.start > locus.end or locus.strand not in {"+", "-", ".", "?"}:
-                raise ValueError(f"{path}: invalid coordinates or strand for {locus.gene_id!r}")
-            key = locus.species_id, locus.gene_id
-            if key in seen:
-                raise ValueError(f"{path}: duplicate locus {key}")
-            if assemblies.setdefault(locus.species_id, locus.assembly_id) != locus.assembly_id:
-                raise ValueError(f"{path}: multiple assemblies for species {locus.species_id!r}")
-            seen.add(key)
-            if species is None or locus.species_id in species:
-                loci.append(locus)
+            taxon = identifier(row["species_id"], "species_id")
+            assembly = identifier(row["assembly_id"], "assembly_id")
+            gene = identifier(row["gene_id"], "gene_id")
+            seqid = identifier(row["seqid"], "seqid")
+            start = integer(row["start"], "start", minimum=1)
+            end = integer(row["end"], "end", minimum=1)
+            strand = row["strand"]
+            if start > end or strand not in {"+", "-", ".", "?"}:
+                raise ValueError(f"{path}: invalid coordinates or strand for {gene!r}")
+
+            # Reuse species and assembly names, allocating a gene set only on a second row.
+            previous = by_species.get(taxon)
+            if previous is None:
+                by_species[taxon] = taxon, assembly, gene
+            else:
+                taxon, expected, seen = previous
+                if isinstance(seen, str):
+                    seen = {seen}
+                    by_species[taxon] = taxon, expected, seen
+                if gene in seen:
+                    raise ValueError(f"{path}: duplicate locus {(taxon, gene)}")
+                if assembly != expected:
+                    raise ValueError(f"{path}: multiple assemblies for species {taxon!r}")
+                seen.add(gene)
+                assembly = expected
+            if species is None or taxon in species:
+                seqid = seqids.setdefault(seqid, seqid)
+                circular_length = length if topology == "circular" else None
+                loci.append(
+                    Locus(taxon, assembly, gene, seqid, start, end, strand, circular_length)
+                )
     return loci
 
 

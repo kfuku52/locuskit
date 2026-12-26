@@ -7,7 +7,7 @@ import pytest
 from locuskit.cli import main
 from locuskit.context import COLUMNS, read_context, validate_context
 from locuskit.hits import groups_from_hits, groups_from_index, index_hits
-from locuskit.loci import Locus
+from locuskit.loci import Locus, read_loci
 from locuskit.neighbors import extract
 from locuskit.tables import write_table
 
@@ -38,6 +38,24 @@ def test_neighborhood_help(command, phrases, capsys):
 def table(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_read_loci_preserves_order_and_validates_excluded_species(tmp_path: Path) -> None:
+    rows = (
+        "species_id\tassembly_id\tgene_id\tseqid\tstart\tend\tstrand\n"
+        "A\ta\tshared\tchr\t7\t9\t+\nB\tb\tshared\tchr\t1\t3\t+\n"
+        "A\ta\tfirst\tchr\t1\t3\t-\n"
+    )
+    path = table(tmp_path / "loci.tsv", rows)
+    assert [loc.gene_id for loc in read_loci(path, {"A"})] == ["shared", "first"]
+    for extra, error in [
+        ("B\tb\tshared\tother\t4\t6\t+", "duplicate locus"),
+        ("B\tc\tother\tchr\t4\t6\t+", "multiple assemblies"),
+        ("B\tb\tother\tchr\t6\t4\t+", "invalid coordinates"),
+    ]:
+        table(path, rows + extra + "\n")
+        with pytest.raises(ValueError, match=error):
+            read_loci(path, {"A"})
 
 
 @pytest.mark.parametrize("second_id", ["pep-a", "pep-b", "unmapped"])
