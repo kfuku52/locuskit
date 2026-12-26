@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import zlib
 from pathlib import Path
 from urllib.parse import quote
@@ -14,6 +15,7 @@ from kffractbias.io import (
     read_fasta_ids,
     read_jcvi_pairs,
     read_synmap_pairs,
+    sha256_file,
 )
 from kffractbias.jcvi import prepare_genome
 
@@ -21,6 +23,17 @@ from kffractbias.jcvi import prepare_genome
 def write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_sha256_file_hashes_exact_raw_bytes_through_symlink(tmp_path):
+    raw = gzip.compress(bytes(range(256)) * 4096, compresslevel=0)
+    source = tmp_path / "input.gz"
+    source.write_bytes(raw)
+    link = tmp_path / "link.gz"
+    link.symlink_to(source)
+    expected = hashlib.sha256(raw).hexdigest()
+    assert sha256_file(source) == expected
+    assert sha256_file(str(link)) == expected
 
 
 @pytest.mark.parametrize(

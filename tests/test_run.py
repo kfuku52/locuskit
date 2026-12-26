@@ -190,6 +190,55 @@ def test_shared_input_labels_use_the_same_snapshot_and_reject_changes(tmp_path):
             run.commit({})
 
 
+def commit_with_fifo(source, result, change):
+    with pytest.raises(RuntimeError, match="Input files changed during analysis") as error:
+        with analysis_run(result.parent, "demo", {}) as run:
+            snapshot = run.capture_inputs({"extra": source})["extra"]
+            staged = run.staging_dir / result.name
+            staged.write_text("pending")
+            path = source if change == "source" else snapshot
+            path.unlink()
+            os.mkfifo(path)
+            run.commit({result: staged})
+    assert str(path) in str(error.value)
+
+
+@pytest.mark.parametrize("change", ["source", "snapshot"])
+def test_commit_rejects_fifo_without_writer_and_allows_retry(tmp_path, change):
+    # A nonblocking FIFO read could otherwise match the digest of an empty file.
+    source = tmp_path / "input"
+    source.touch()
+    result = tmp_path / "demo.genes.tsv"
+    result.write_text("previous")
+    worker = multiprocessing.get_context("spawn").Process(
+        target=commit_with_fifo, args=(source, result, change)
+    )
+    worker.start()
+    try:
+        worker.join(10)
+        assert not worker.is_alive(), "verification blocked on a FIFO without a writer"
+        assert worker.exitcode == 0
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join(5)
+
+    assert result.read_text() == "previous"
+    assert not list(tmp_path.glob(".demo.staging-*"))
+    if change == "source":
+        assert source.is_fifo()
+        source.unlink()
+        source.touch()
+    lock = tmp_path / ".demo.lock"
+    original_lock = lock.stat()
+    with analysis_run(tmp_path, "demo", {"extra": source}) as retry:
+        staged = retry.staging_dir / result.name
+        staged.write_text("new")
+        retry.commit({result: staged})
+    assert result.read_text() == "new"
+    assert os.path.samestat(original_lock, lock.stat())
+
+
 @pytest.mark.parametrize("command", ["compare", "selfcompare", "calculate"])
 def test_all_commands_hold_the_same_lock_before_touching_work(tmp_path, command, capsys):
     paths = compare_inputs(tmp_path)

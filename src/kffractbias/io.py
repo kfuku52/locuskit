@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
+import os
 import re
 import shlex
 import stat
@@ -139,11 +141,13 @@ def resolve_input_file(path: Path, *, allow_missing: bool = False) -> Path:
 
 
 def sha256_file(path: str | Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    # A previously checked path can now be a FIFO. Check the descriptor we read.
+    with open(
+        path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)
+    ) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "Expected a regular file", os.fspath(path))
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def validate_gene_identifier(value: str, format_name: str, location: str) -> None:

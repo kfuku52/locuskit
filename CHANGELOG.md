@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Prevent FractBias from waiting for a writer if a FIFO replaces an input
+  or its snapshot before verification. The run reports an input change and
+  leaves previous results intact.
 - Reject v1 and v2 contexts that mix `annotation_missing` and `locus_missing`
   for one species. Context parse errors now include the file and physical line.
 - Reject FractBias `--target-seqids`, `--query-seqids` and `selfcompare --seqids`
