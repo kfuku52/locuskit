@@ -7,7 +7,9 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import TextIO
 
-from .tables import identifier, open_text, read_table, staged_text
+from .tables import _input_lines, identifier, open_text, read_table, staged_text
+
+_PROTEIN_SEQUENCE = re.compile(r"[A-Za-z*]+")
 
 
 def _copy_proteins(
@@ -20,8 +22,8 @@ def _copy_proteins(
     gene = ""
     has_sequence = False
     with open_text(source) as stream:
-        for number, line in enumerate(stream, 1):
-            line = line.strip()
+        for number, line in enumerate(_input_lines(source, stream), 1):
+            line = line.lstrip()
             if not line:
                 continue
             if line.startswith(">"):
@@ -41,7 +43,8 @@ def _copy_proteins(
             elif not gene:
                 raise ValueError(f"{source}:{number}: sequence before FASTA header")
             elif gene in wanted:
-                if re.fullmatch(r"[A-Za-z*]+", line) is None:
+                line = line.rstrip()
+                if _PROTEIN_SEQUENCE.fullmatch(line) is None:
                     raise ValueError(f"{source}:{number}: invalid protein FASTA sequence")
                 selected.write(line + "\n")
                 has_sequence = True

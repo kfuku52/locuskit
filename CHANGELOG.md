@@ -12,6 +12,8 @@ untagged development milestones, not published release artifacts. See the
 - Introduce the LOCUSKIT distribution and CLI for strand-aware genomic
   neighborhoods and GeneGalleon tree-plot TSV conversion. Keep the
   `kffractbias` command and Python package alongside `locuskit fractbias`.
+- Identify the affected neighborhood TSV, hit table or protein FASTA file
+  when reporting invalid UTF-8 or damaged gzip input.
 - Distinguish the `0.2.0.dev0` development line from the untagged 0.1.4
   implementation. Keep citation and lockfile versions in sync.
 - Add a README banner, a synthetic neighborhood

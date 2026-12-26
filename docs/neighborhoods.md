@@ -145,9 +145,12 @@ least one must match a FASTA identifier. Families with partial protein coverage
 keep their blank groups, and families with no annotated neighbors keep their
 annotation status.
 
-Plain UTF-8 TSV and gzip-compressed TSV are accepted. For these commands and
-the GeneGalleon conversions below, choose a new filename or an existing
-regular file. LOCUSKIT rejects symbolic links as output files. An output
+TSV files (including hit tables) and protein FASTA files use UTF-8 and may
+be gzip-compressed (`.gz`). If LOCUSKIT encounters invalid UTF-8 or a corrupt
+or truncated gzip stream, it reports the input path and the decoder's reason.
+
+For these commands and the GeneGalleon conversions below, choose a new filename
+or an existing regular file. LOCUSKIT rejects symbolic links as output files. An output
 must not refer to any input, including a GFF named in a genome manifest,
 even through a hard link, an alternative spelling on the same filesystem,
 or a path containing `..`.

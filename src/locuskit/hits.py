@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import closing
 from pathlib import Path
 
-from .tables import evalue, identifier, open_text
+from .tables import _input_lines, evalue, identifier, open_text
 
 GeneKey = tuple[str, str]
 GroupMap = dict[GeneKey, tuple[str, int]]
@@ -16,8 +16,8 @@ GroupMap = dict[GeneKey, tuple[str, int]]
 
 def _read_hits(path: Path) -> Iterator[tuple[int, str, str, float]]:
     with open_text(path) as stream:
-        for line_number, line in enumerate(stream, 1):
-            if not line.strip():
+        for line_number, line in enumerate(_input_lines(path, stream), 1):
+            if line.isspace():
                 continue
             fields = line.rstrip("\r\n").split("\t")
             if len(fields) != 3:

@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import tempfile
+import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,6 +25,20 @@ def open_text(path: Path) -> TextIO:
     if path.suffix == ".gz":
         return gzip.open(path, "rt", encoding="utf-8", newline="")
     return path.open("r", encoding="utf-8", newline="")
+
+
+def _input_lines(path: Path, stream: TextIO) -> Iterator[str]:
+    """Annotate decoding failures only while reading, outside the caller's work."""
+    try:
+        yield from stream
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path}: invalid UTF-8: {error}") from error
+    except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+        if path.suffix != ".gz":
+            raise
+        # Batch protein selection retries ValueError per family. Gzip failures are fatal.
+        problem = "truncated" if isinstance(error, EOFError) else "invalid"
+        raise type(error)(f"{path}: {problem} gzip input: {error}") from error
 
 
 @contextmanager
@@ -41,7 +56,9 @@ def open_output(path: Path) -> Iterator[TextIO]:
 
 
 def _tsv_rows(path: Path, stream: TextIO) -> Iterator[list[str]]:
-    reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None)
+    reader = csv.reader(
+        _input_lines(path, stream), delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None
+    )
     try:
         yield from reader
     except csv.Error as error:

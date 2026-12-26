@@ -3,8 +3,10 @@
 import csv
 import gzip
 import os
+import zlib
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 
@@ -12,12 +14,14 @@ from locuskit import neighbors
 from locuskit.cli import main
 from locuskit.context import CIRCULAR_COLUMNS, COLUMNS, ContextRow, read_context, write_context
 from locuskit.loci import read_focals
-from locuskit.tables import open_table, write_table
+from locuskit.proteins import _copy_proteins
+from locuskit.tables import open_table, open_text, write_table
 
 LEGACY = (
     "node_name\tspecies\tdirection\toffset\tneighbor_gene\tgroup_id\tgroup_size\n"
     "a\tA\tdownstream\t1\tb\tgrp\t1\n"
 )
+LATE_INVALID_UTF8 = b"\n" * 16384 + b"\xff"
 
 
 def _batch(directory: Path, outputs: list[str], genes: str = "abc") -> list[str]:
@@ -55,6 +59,44 @@ def test_batch_reports_physical_input_line(tmp_path, capsys, filename, bad_row, 
     assert not (tmp_path / "one.tsv").exists()
 
 
+@pytest.mark.parametrize(
+    ("option", "filename", "data", "reason"),
+    [
+        ("--groups_tsv", "groups.tsv.gz", b"plain text", "invalid gzip"),
+        (
+            "--groups_tsv",
+            "groups.tsv",
+            b"species_id\tgene_id\tgroup_id\nA\ta\tx\n" + LATE_INVALID_UTF8,
+            "invalid UTF-8",
+        ),
+        ("--hits_tsv", "hits.tsv.gz", gzip.compress(b"a\tb\t0\n")[:-1], "truncated gzip"),
+        ("--hits_tsv", "hits.tsv", b"a\tb\t0\n" + LATE_INVALID_UTF8, "invalid UTF-8"),
+    ],
+    ids=["groups-gzip", "groups-utf8", "hits-truncated", "hits-utf8"],
+)
+def test_batch_reports_damaged_input(tmp_path, capsys, option, filename, data, reason):
+    args = _batch(tmp_path, ["one.tsv", "two.tsv"], genes="ab")
+    source = tmp_path / filename
+    source.write_bytes(data)
+    first = tmp_path / "one.tsv"
+    first.write_bytes(b"prior")
+
+    assert main([*args, option, str(source)]) == 2
+    assert capsys.readouterr().err.startswith(f"locuskit: {source}: {reason}")
+    assert first.read_bytes() == b"prior"
+    assert not (tmp_path / "two.tsv").exists()
+
+
+def test_table_row_error_precedes_truncated_gzip_trailer(tmp_path):
+    path = tmp_path / "focals.tsv.gz"
+    path.write_bytes(gzip.compress(b"gene\tspecies\na\tA\n\nbad\n")[:-1])
+    with open_table(path, ("gene", "species")) as (_, rows):
+        assert next(rows) == {"gene": "a", "species": "A"}
+        with pytest.raises(ValueError, match="expected 2 columns") as error:
+            next(rows)
+        assert str(error.value).startswith(f"{path}:4:")
+
+
 def test_oversized_focal_field_keeps_csv_error(tmp_path):
     path = tmp_path / "focals.tsv"
     path.write_text("gene\tspecies\n\n" + "g" * (csv.field_size_limit() + 1) + "\tA\n")
@@ -63,13 +105,17 @@ def test_oversized_focal_field_keeps_csv_error(tmp_path):
     assert str(error.value).startswith(f"{path}:3: ")
 
 
-def test_open_table_leaves_consumer_errors_unchanged(tmp_path):
-    path = tmp_path / "focals.tsv"
-    path.write_text("gene\tspecies\na\tA\n")
-    with pytest.raises(ValueError, match="^consumer error$"):
+@pytest.mark.parametrize(
+    "filename, error", [("focals.tsv", ValueError), ("focals.tsv.gz", EOFError)]
+)
+def test_open_table_leaves_consumer_errors_unchanged(tmp_path, filename, error):
+    path = tmp_path / filename
+    data = b"gene\tspecies\na\tA\n"
+    path.write_bytes(gzip.compress(data) if path.suffix == ".gz" else data)
+    with pytest.raises(error, match="^consumer error$"):
         with open_table(path, ("gene", "species")) as (_, rows):
             next(rows)
-            raise ValueError("consumer error")
+            raise error("consumer error")
 
 
 @pytest.mark.parametrize(
@@ -218,14 +264,25 @@ def test_interchange_stages_in_actual_parent_and_replaces_gzip(tmp_path):
     assert legacy.read_text() == LEGACY
 
 
-def test_invalid_deflate_in_later_protein_input_preserves_output(tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("data", "reason", "error"),
+    [
+        # Valid gzip header followed by a DEFLATE block with reserved type 3.
+        (gzip.compress(b"")[:10] + b"\x07" + bytes(8), "invalid gzip", zlib.error),
+        (gzip.compress(b">other\nXX\n")[:-1], "truncated gzip", EOFError),
+        (gzip.compress(b">other\nXX\n" + LATE_INVALID_UTF8), "invalid UTF-8", UnicodeDecodeError),
+    ],
+    ids=["deflate", "truncated", "utf8"],
+)
+def test_damaged_later_protein_input_preserves_output(tmp_path, capsys, data, reason, error):
     aliases = tmp_path / "aliases.tsv"
     aliases.write_text("protein_id\tgene_id\npep\ta\n")
     first = tmp_path / "first.faa"
     first.write_text(">pep\nMA\n")
     damaged = tmp_path / "bad.faa.gz"
-    # Valid gzip header followed by a DEFLATE block with reserved type 3.
-    damaged.write_bytes(gzip.compress(b"")[:10] + b"\x07" + bytes(8))
+    damaged.write_bytes(data)
+    with open_text(damaged) as stream, pytest.raises(error) as cause:
+        stream.readlines()
     output = tmp_path / "out.faa.gz"
     output.write_bytes(gzip.compress(b">old\nMK\n"))
     before = {p: p.read_bytes() for p in tmp_path.iterdir()}
@@ -241,8 +298,22 @@ def test_invalid_deflate_in_later_protein_input_preserves_output(tmp_path, capsy
         str(output),
     ]
     assert main(args) == 2
-    assert capsys.readouterr().err.startswith("locuskit:")
+    message = capsys.readouterr().err
+    assert message.startswith(f"locuskit: {damaged}: {reason}")
+    assert str(cause.value) in message
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_protein_write_error_is_not_an_input_error(tmp_path):
+    source = tmp_path / "proteins.faa.gz"
+    source.write_bytes(gzip.compress(b" >pep \r\n \t\r\n XX \r\n"))
+    output = Mock()
+    error = zlib.error("write failed")
+    output.write.side_effect = [None, error]
+    with pytest.raises(zlib.error) as caught:
+        _copy_proteins(source, output, {"pep"}, set())
+    assert caught.value is error
+    output.write.assert_called_with("XX\n")
 
 
 @pytest.mark.parametrize("fail_second", [False, True])
