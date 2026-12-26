@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from kffractbias.cli import main
-from kffractbias.run import RecoveryRequired, analysis_run
+from kffractbias.run import RecoveryRequired, analysis_run, commit_outputs, exclusive_output_lock
 
 
 def compare_inputs(tmp_path):
@@ -141,6 +141,86 @@ def test_lock_links_do_not_modify_unrelated_files(tmp_path, link_type):
         with analysis_run(output, "demo", {}):
             pytest.fail("unsafe lock acquired")
     assert sentinel.read_text() == "do not overwrite"
+
+
+def test_replaced_lock_stops_stale_writer_after_newer_run(tmp_path):
+    lock = tmp_path / ".demo.lock"
+    result = tmp_path / "demo.genes.tsv"
+    with analysis_run(tmp_path, "demo", {}) as stale:
+        pending = stale.staging_dir / result.name
+        pending.write_text("stale")
+        # Simulate external replacement only in this isolated fixture.
+        lock.rename(tmp_path / "displaced.lock")
+        with analysis_run(tmp_path, "demo", {}) as newer:
+            current = newer.staging_dir / result.name
+            current.write_text("newer")
+            newer.commit({result: current})
+        replacement = lock.stat()
+        with pytest.raises(RuntimeError, match="^Lock file"):
+            stale.commit({result: pending})
+        assert pending.read_text() == "stale"
+    assert result.read_text() == "newer"
+    assert os.path.samestat(lock.stat(), replacement)
+    assert not list(tmp_path.glob(".demo.staging-*"))
+    with analysis_run(tmp_path, "demo", {}) as clean:
+        current = clean.staging_dir / result.name
+        current.write_text("clean")
+        clean.commit({result: current})
+    assert result.read_text() == "clean"
+
+
+def test_custom_result_cannot_delete_held_lock(tmp_path):
+    lock = tmp_path / ".demo.lock"
+    with analysis_run(tmp_path, "demo", {}, result_paths={"plot": lock}) as run:
+        with pytest.raises(ValueError, match="input or lock"):
+            run.commit({lock: None})
+        with pytest.raises(RuntimeError, match="Another analysis"):
+            with exclusive_output_lock(lock):
+                pytest.fail("the original lock must still be held")
+    with exclusive_output_lock(lock) as acquired:
+        assert acquired is None
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_late_work_directory_is_preserved_even_with_force(tmp_path, force):
+    work = tmp_path / "demo.synteny"
+    summary = tmp_path / "demo.summary.json"
+    summary.write_text("previous")
+    if force:
+        work.mkdir()
+    with analysis_run(tmp_path, "demo", {}, synteny=True, force=force) as run:
+        run.work_dir.mkdir()
+        pending = run.staging_dir / summary.name
+        pending.write_text("pending")
+        if force:
+            work.rename(tmp_path / "displaced")
+        work.mkdir()
+        (work / "marker").write_text("newer work")
+        with pytest.raises(RuntimeError, match=r"Output changed.*demo\.synteny"):
+            run.commit({summary: pending})
+    assert (work / "marker").read_text() == "newer work"
+    assert summary.read_text() == "previous"
+    with analysis_run(tmp_path, "demo", {}, synteny=True, force=True) as clean:
+        clean.work_dir.mkdir()
+        (clean.work_dir / "marker").write_text("clean")
+        clean.commit({})
+    assert (work / "marker").read_text() == "clean"
+
+
+def test_commit_outputs_refuses_fifo_before_any_replacement(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    result = tmp_path / "result"
+    result.write_text("old")
+    pending = staging / "result"
+    pending.write_text("new")
+    plot = tmp_path / "plot"
+    os.mkfifo(plot)
+    with pytest.raises(ValueError, match="regular file"):
+        commit_outputs({result: pending, plot: None}, staging)
+    assert plot.is_fifo()
+    assert result.read_text() == "old"
+    assert pending.read_text() == "new"
 
 
 def test_input_snapshot_rejects_changes_during_copy(tmp_path, monkeypatch):

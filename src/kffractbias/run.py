@@ -10,7 +10,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,8 +70,15 @@ def _inside_directory(path: Path, directory: Path) -> bool:
     return False
 
 
+def _check_work_sources(work: Path, sources: Iterable[Path]) -> None:
+    if any(_inside_directory(path, work) for path in sources):
+        raise ValueError(
+            "Input files must not be located inside the replaceable synteny work directory"
+        )
+
+
 @contextmanager
-def exclusive_output_lock(lock_path: Path) -> Iterator[None]:
+def _held_output_lock(lock_path: Path) -> Iterator[Callable[[], tuple[int, int]]]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     # Do not follow links, open special files in blocking mode, or truncate an
     # existing inode. The file remains in place after unlock to avoid split locks.
@@ -86,12 +93,41 @@ def exclusive_output_lock(lock_path: Path) -> Iterator[None]:
             raise RuntimeError(
                 f"Another analysis is writing the same output prefix: {lock_path}"
             ) from exc
-        current = lock_path.lstat()
-        if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
-            raise RuntimeError(f"Lock file was replaced while acquiring it: {lock_path}")
-        yield
+
+        def verify_lock() -> tuple[int, int]:
+            # Compare with the held inode. Never open or lock a replacement.
+            try:
+                current = lock_path.lstat()
+            except FileNotFoundError as exc:
+                raise RuntimeError(f"Lock file disappeared: {lock_path}") from exc
+            if not os.path.samestat(info, current) or current.st_nlink != 1:
+                raise RuntimeError(f"Lock file was replaced or linked: {lock_path}")
+            return info.st_dev, info.st_ino
+
+        verify_lock()
+        yield verify_lock
     finally:
         os.close(descriptor)
+
+
+@contextmanager
+def exclusive_output_lock(lock_path: Path) -> Iterator[None]:
+    with _held_output_lock(lock_path):
+        yield
+
+
+def _destination_state(path: Path, *, directory: bool = False) -> tuple[int, ...] | None:
+    """Check the leaf without following links. Ignore access times from readers."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"Refusing to replace unsafe synteny work directory: {path}")
+    elif not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Output must be a regular file, not a directory or symlink: {path}")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 class RecoveryRequired(RuntimeError):
@@ -102,12 +138,7 @@ def commit_outputs(staged: dict[Path, Path | None], staging_dir: Path) -> None:
     backups: dict[Path, Path] = {}
     installed: dict[Path, Path] = {}
     for final_path, staged_path in staged.items():
-        if final_path.is_symlink():
-            raise ValueError(f"Refusing to replace symlinked output: {final_path}")
-        if final_path.exists() and final_path.is_dir() != bool(
-            staged_path and staged_path.is_dir()
-        ):
-            raise ValueError(f"Output path has the wrong file type: {final_path}")
+        _destination_state(final_path, directory=staged_path is not None and staged_path.is_dir())
     try:
         for index, (final_path, staged_path) in enumerate(staged.items()):
             if final_path.exists():
@@ -147,6 +178,8 @@ class RunContext:
     _reads: dict[str, Path] = field(default_factory=dict)
     _snapshots: dict[Path, Path] = field(default_factory=dict)
     _checks: dict[Path, str] = field(default_factory=dict)
+    _verify_lock: Callable[[], tuple[int, int]] = field(init=False, repr=False, compare=False)
+    _destinations: dict[Path, tuple[int, ...] | None] = field(init=False, repr=False, compare=False)
     _active: bool = field(default=False, init=False)
     _committed: bool = field(default=False, init=False)
 
@@ -253,7 +286,19 @@ class RunContext:
         self.verify_inputs()
         if self.synteny:
             staged = {self.final_work_dir: self.work_dir, **staged}
+            _check_work_sources(self.final_work_dir, self._snapshots)
         with self.stage("commit"):
+            # Check the whole set, including deletions, before moving any old result.
+            protected = {(info.st_dev, info.st_ino) for info in map(Path.stat, self._checks)}
+            protected.add(self._verify_lock())
+            for path in staged:
+                current = _destination_state(
+                    path, directory=self.synteny and path == self.final_work_dir
+                )
+                if current is not None and current[:2] in protected:
+                    raise ValueError(f"Output refers to the same file as an input or lock: {path}")
+                if path in self._destinations and current != self._destinations[path]:
+                    raise RuntimeError(f"Output changed during analysis: {path}")
             commit_outputs(staged, self.staging_dir)
         self._committed = True
 
@@ -274,26 +319,22 @@ def analysis_run(
     if result_paths is not None:
         outputs = {**result_paths, "lock": outputs["lock"]}
     validate_separation(sources, outputs)
-    with exclusive_output_lock(outputs["lock"]):
-        for label, path in outputs.items():
-            if label != "lock" and (path.is_symlink() or (path.exists() and not path.is_file())):
-                raise ValueError(
-                    f"Output must be a regular file, not a directory or symlink: {path}"
-                )
+    with _held_output_lock(outputs["lock"]) as verify_lock:
+        destinations = {
+            path: _destination_state(path) for label, path in outputs.items() if label != "lock"
+        }
         work = output_dir / f"{prefix}.synteny"
         if synteny:
-            if work.is_symlink() or (work.exists() and not work.is_dir()):
-                raise ValueError(f"Refusing to replace unsafe synteny work directory: {work}")
-            if any(_inside_directory(path, work) for path in sources.values()):
-                raise ValueError(
-                    "Input files must not be located inside the replaceable synteny work directory"
-                )
-            if work.exists() and not force:
+            destinations[work] = _destination_state(work, directory=True)
+            _check_work_sources(work, sources.values())
+            if destinations[work] is not None and not force:
                 raise ValueError(
                     f"Synteny work directory already exists: {work}; use --force to replace it"
                 )
         staging = Path(tempfile.mkdtemp(prefix=f".{prefix}.staging-", dir=output_dir))
         run = RunContext(output_dir, prefix, staging, synteny)
+        run._verify_lock = verify_lock
+        run._destinations = destinations
         run._active = True
         retain = False
         try:

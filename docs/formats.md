@@ -308,11 +308,25 @@ command log has a JSON record with its command, working directory, return code,
 elapsed seconds, and log path. Failed work is kept when requested; see
 [troubleshooting](troubleshooting.md).
 
-Results are staged and the summary is installed last. Readers should wait for
-run completion and check hashes when they need a consistent set; multi-file
-atomicity across power loss or SIGKILL is not promised. A successful rerun
-replaces existing results at the same prefix, and `--no-plot` removes old plots
-for that prefix. Lock-file presence alone does not indicate an active run.
+FractBias stages results under a per-prefix lock. A successful rerun replaces
+existing results and `--no-plot` removes old plots for that prefix. The lock
+file stays after release, so its presence alone does not indicate an active
+run. Never remove or replace it while a run may be active.
+
+Before moving any results, the run checks that the lock name still identifies
+the file it locked and that this file still has only one link. It compares
+each planned destination with its state at preflight, including plots due
+for deletion and the `PREFIX.synteny/` directory even with `--force`. A change
+in presence, type, device, inode, size, modification time or status change
+time stops publication. Result files must be regular files and cannot alias
+an input or the lock. Symlinks are refused at the destination itself.
+
+These checks use local POSIX file metadata. They do not inspect the work
+directory recursively or detect every edit between checks. Another process
+can still change a path after it is checked. Publication installs the summary
+last and attempts rollback on ordinary failures. It is not an atomic multi-file
+transaction. Wait for completion and verify the summary hashes before using
+the results, especially after an interruption or power loss.
 
 **Copy-aware comparison reports**
 

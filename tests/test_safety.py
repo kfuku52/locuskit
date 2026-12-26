@@ -1,11 +1,13 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from kffractbias.analysis import AnalysisConfig, calculate_fractionation_bias
 from kffractbias.cli import main
+from kffractbias.run import RunContext
 
 
 def write(path: Path, text: str) -> Path:
@@ -41,6 +43,69 @@ def test_input_output_collision_is_rejected_without_overwrite(tmp_path: Path) ->
         )
 
     assert synteny.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("change", "error", "reason"),
+    [
+        ("replace", RuntimeError, r"Output changed.*demo\.summary"),
+        ("edit", RuntimeError, r"Output changed.*demo\.summary"),
+        ("fifo", ValueError, r"regular file.*demo\.windows"),
+        ("input_link", ValueError, r"same file as an input.*demo\.plot\.png"),
+    ],
+)
+def test_no_plot_rechecks_destinations(tmp_path, monkeypatch, change, error, reason):
+    target, query, anchors = inputs(tmp_path)
+    output = tmp_path / "output"
+    config = AnalysisConfig(
+        synteny_path=anchors,
+        synteny_format="jcvi",
+        target_bed=target,
+        query_bed=query,
+        output_dir=output,
+        prefix="demo",
+        make_plot=False,
+    )
+    genes = write(output / "demo.genes.tsv", "previous genes")
+    pdf = write(output / "demo.plot.pdf", "previous plot")
+    summary = write(output / "demo.summary.json", "previous summary")
+    windows = output / "demo.windows.tsv"
+    png = output / "demo.plot.png"
+    original = target.read_bytes()
+    verify = RunContext.verify_inputs
+
+    def change_destination(run):
+        verify(run)
+        if change == "replace":
+            write(tmp_path / "new", "external summary").replace(summary)
+        elif change == "edit":
+            summary.write_text("edited")
+        elif change == "fifo":
+            os.mkfifo(windows)
+        else:
+            png.hardlink_to(target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunContext, "verify_inputs", change_destination)
+        with pytest.raises(error, match=reason):
+            calculate_fractionation_bias(config)
+    assert genes.read_text() == "previous genes"
+    assert pdf.read_text() == "previous plot"
+    expected = {"replace": "external summary", "edit": "edited"}
+    assert summary.read_text() == expected.get(change, "previous summary")
+    assert target.read_bytes() == original
+    assert not list(output.glob(".demo.staging-*"))
+    if change == "fifo":
+        assert windows.is_fifo()
+        windows.unlink()
+    if change == "input_link":
+        assert png.samefile(target)
+        png.unlink()
+
+    result = calculate_fractionation_bias(config)
+    assert result.genes_path.read_text().startswith("target_seqid\t")
+    assert not pdf.exists()
+    assert target.read_bytes() == original
 
 
 def test_pairwise_analysis_rejects_overlapping_gene_identifiers(tmp_path: Path) -> None:

@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Stop publication when FractBias detects a replaced prefix lock or a changed
+  destination. Recheck input aliases, plots due for deletion and synteny work
+  before replacing any results.
 - Reject observed neighborhood windows that skip a locus shown elsewhere in
   the table or report a short window despite known loci beyond its boundary.
   This check covers linear and circular contigs on both strands.
