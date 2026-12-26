@@ -38,6 +38,35 @@ def test_gene_rows_preserve_zero_single_and_naturally_sorted_matches():
     ]
 
 
+def test_window_text_tracks_repeated_counts_and_window_size():
+    genes = [Gene("chr1", i, i + 1, f"t{i}") for i in range(7)]
+    mappings = {f"t{i}": {"q": {"a", "b"}} for i in (0, 1, 2, 6)}
+    mappings["t3"] = {"q": set()}
+    profile = RetentionProfile({"chr1": genes}, ["q"], mappings, 3, 1)
+    assert [
+        (row["retained_count"], row["retention_fraction"], row["retention_percent"])
+        for row in profile.window_rows()
+    ] == [
+        (3, "1", "100"),
+        (2, "0.6666666667", "66.66666667"),
+        (1, "0.3333333333", "33.33333333"),
+        (0, "0", "0"),
+        (1, "0.3333333333", "33.33333333"),
+    ]
+
+    # The same counts have different text in a new profile with a smaller denominator.
+    shorter = replace(profile, window_size=2, step_size=5)
+    assert [
+        (
+            row["start_rank"],
+            row["retained_count"],
+            row["retention_fraction"],
+            row["retention_percent"],
+        )
+        for row in shorter.window_rows()
+    ] == [(1, 2, "1", "100"), (6, 1, "0.5", "50")]
+
+
 def test_streamed_and_collected_tables_are_identical(tmp_path):
     target = tmp_path / "target.bed"
     query = tmp_path / "query.bed"

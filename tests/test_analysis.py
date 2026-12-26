@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -35,6 +36,45 @@ def make_inputs(tmp_path):
 def read_tsv(path):
     with path.open(encoding="utf-8", newline="") as handle:
         return list(csv.DictReader(handle, delimiter="\t"))
+
+
+@pytest.mark.parametrize("window_size", [1, 2])
+def test_streamed_tsv_bytes_and_hashes_with_quoted_ids(tmp_path, window_size):
+    target = write(tmp_path / "target.bed", 'chr1\t0\t3\tt"1\n')
+    query = write(tmp_path / "query.bed", "q10\t0\t3\tb\nq2\t0\t3\ta\n")
+    anchors = write(tmp_path / "pairs.anchors", 't"1\ta\n')
+    result = calculate_fractionation_bias(
+        AnalysisConfig(
+            anchors,
+            "jcvi",
+            target,
+            query,
+            tmp_path / "out",
+            window_size=window_size,
+            include_unmatched_query_seqids=True,
+            make_plot=False,
+            collect_rows=False,
+        )
+    )
+    genes = (
+        b"target_seqid\ttarget_gene\ttarget_rank\tquery_seqid\tretained\tquery_genes\n"
+        b'chr1\t"t""1"\t1\tq2\t1\ta\n'
+        b'chr1\t"t""1"\t1\tq10\t0\t\n'
+    )
+    windows = (
+        b"target_seqid\tquery_seqid\twindow_index\tstart_rank\tend_rank\tstart_gene\tend_gene\t"
+        b"retained_count\twindow_size\tretention_fraction\tretention_percent\n"
+    )
+    if window_size == 1:
+        windows += (
+            b'chr1\tq2\t1\t1\t1\t"t""1"\t"t""1"\t1\t1\t1\t100\n'
+            b'chr1\tq10\t1\t1\t1\t"t""1"\t"t""1"\t0\t1\t0\t0\n'
+        )
+    assert result.genes_path.read_bytes() == genes
+    assert result.windows_path.read_bytes() == windows
+    hashes = json.loads(result.summary_path.read_text())["output_sha256"]
+    assert hashes["genes"] == hashlib.sha256(genes).hexdigest()
+    assert hashes["windows"] == hashlib.sha256(windows).hexdigest()
 
 
 def test_syntenic_denominator_removes_unmatched_target_genes(tmp_path):

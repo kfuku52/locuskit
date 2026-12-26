@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -71,11 +72,12 @@ def _write_rows(
     path: Path, fieldnames: tuple[str, ...], rows: Iterable[Row], *, collect: bool
 ) -> tuple[Row, ...]:
     collected: list[Row] = []
+    values = itemgetter(*fieldnames)
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(fieldnames)
         for row in rows:
-            writer.writerow([row[field] for field in fieldnames])
+            writer.writerow(values(row))
             if collect:
                 collected.append(row)
     return tuple(collected)

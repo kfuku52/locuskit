@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Speed up dense FractBias TSV output by reusing formatted retention values
+  and preparing the column selector once per table.
 - Report corrupt gzip streams, invalid UTF-8 and inaccessible input paths
   through both FractBias commands. Identify the source file in diagnostics
   for private input copies.

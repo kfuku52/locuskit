@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 from typing import TypedDict
 
 from .io import Gene, natural_key
@@ -67,6 +68,12 @@ class RetentionProfile:
                     }
 
     def window_rows(self) -> Iterator[WindowRow]:
+        # The denominator is fixed for this iterator. Format only counts we encounter.
+        @cache
+        def retention_text(retained: int) -> tuple[str, str]:
+            fraction = retained / self.window_size
+            return f"{fraction:.10g}", f"{fraction * 100:.10g}"
+
         for seqid in sorted(self.target_by_seqid, key=natural_key):
             genes = self.target_by_seqid[seqid]
             if len(genes) < self.window_size:
@@ -81,7 +88,7 @@ class RetentionProfile:
                 for start in range(0, len(genes) - self.window_size + 1, self.step_size):
                     end = start + self.window_size
                     retained = cumulative[end] - cumulative[start]
-                    fraction = retained / self.window_size
+                    fraction, percent = retention_text(retained)
                     yield {
                         "target_seqid": seqid,
                         "query_seqid": query_seqid,
@@ -92,8 +99,8 @@ class RetentionProfile:
                         "end_gene": genes[end - 1].gene_id,
                         "retained_count": retained,
                         "window_size": self.window_size,
-                        "retention_fraction": f"{fraction:.10g}",
-                        "retention_percent": f"{fraction * 100:.10g}",
+                        "retention_fraction": fraction,
+                        "retention_percent": percent,
                     }
 
     def row_counts(self) -> tuple[int, int]:
