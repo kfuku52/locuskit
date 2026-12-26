@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Speed up FractBias `report` plots and reduce memory use for profiles with
+  many short segments or sparsely observed copy labels.
 - Reduce memory use in `neighbors` and `neighbors-batch` by reusing species,
   assembly and contig names and indexing only contigs with requested genes.
 - Handle long FractBias input and result filenames during snapshots, staging

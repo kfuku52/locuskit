@@ -44,7 +44,7 @@ def _figure(*, figsize: tuple[float, float], layout: str | None = None) -> Itera
 
 def _plot_trace(
     axis: Any, x: Sequence[float], y: Sequence[float], *, marker_size: float = 3, **style: Any
-) -> None:
+) -> Any:
     # Only a finite run of length one has no line segment to draw.
     isolated = [
         i
@@ -56,7 +56,7 @@ def _plot_trace(
     if isolated:
         # A zero can sit exactly on the lower spine of a comparison panel.
         style.update(marker="o", markersize=marker_size, markevery=isolated, clip_on=False)
-    axis.plot(x, y, **style)
+    return axis.plot(x, y, **style)[0]
 
 
 def _rank_ticks(

@@ -120,9 +120,27 @@ def test_rank_ticks_on_representative_and_all_reference_plots(tmp_path, figures)
         assert "4k" in labels
 
 
+def assert_trace(line, *runs):
+    from matplotlib.path import Path
+
+    assert line.get_linestyle() == "-"
+    assert [
+        (code, tuple(point)) for point, code in line.get_path().iter_segments(simplify=False)
+    ] == [
+        (Path.MOVETO if i == 0 else Path.LINETO, point)
+        for run in runs
+        for i, point in enumerate(run)
+    ]
+    isolated = [run[0] for run in runs if len(run) == 1]
+    if isolated:
+        assert line.get_marker() == "o" and not line.get_clip_on()
+        assert [tuple(line.get_xydata()[i]) for i in line.get_markevery()] == isolated
+    else:
+        assert line.get_marker() == "None"
+
+
 def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, figures):
     import matplotlib as mpl
-    import numpy as np
 
     item, _ = inputs(tmp_path, series_count=2)
     item = replace(item, species="Example_sp$1$")
@@ -152,17 +170,12 @@ def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, figures):
         axis = next(ax for ax in figure.axes if ax.get_title() == chrom)
         total, a, b, continuous, baseline = axis.lines
         assert axis.get_xlim() == (1, 6) and axis.get_ylim() == (0, 102)
-        np.testing.assert_equal(
-            total.get_ydata(), np.array([np.nan, 0, np.nan, 20, 30, 40]) * scale
-        )
-        np.testing.assert_equal(a.get_ydata(), [np.nan, 0, np.nan, 20, np.nan, 40])
-        np.testing.assert_equal(b.get_ydata(), [np.nan, np.nan, np.nan, np.nan, 30, np.nan])
-        for line, indices in [(total, [1]), (a, [1, 3, 5]), (b, [4])]:
-            assert line.get_marker() == "o" and line.get_markevery() == indices
-            assert not line.get_clip_on()
+        assert_trace(total, [(2, 0)], [(4, 20 * scale), (5, 30 * scale), (6, 40 * scale)])
+        assert_trace(a, [(2, 0)], [(4, 20)], [(6, 40)])
+        assert_trace(b, [(5, 30)])
+        assert_trace(continuous, [(4, 20), (5, 30), (6, 40)])
         assert a.get_markersize() > total.get_markersize()
-        assert continuous.get_marker() == baseline.get_marker() == "None"
-        assert continuous.get_linestyle() == "-"
+        assert baseline.get_marker() == "None"
     empty = empty_page.axes[0]
     assert "Not estimable" in [t.get_text() for t in empty.texts]
     assert all(line.get_marker() == "None" for line in empty.lines)
@@ -172,6 +185,42 @@ def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, figures):
         assert texts.count(chrom) == 2  # Boxplot tick and profile title.
         assert "Example sp$1$" in texts
     assert mpl.rcParams.copy() == before
+
+
+def test_sparse_labels_and_returning_assignments(tmp_path, figures):
+    item, _ = inputs(tmp_path, series_count=18)
+    item.target_bed.write_text("".join(f"chr1\t{i}\t{i + 1}\tt{i}\n" for i in range(256)))
+    rows = []
+    for i in range(128):
+        # Two groups reuse a copy label and segment ID. Each returns after two windows.
+        copies = {f"g{i // 2 % 2}:q1": 60, f"all:q{i % 16 + 2}": 0, "all:q18": 80}
+        rows.append(
+            {
+                "target_seqid": "chr1",
+                "start_rank": 2 * i + 1,
+                "end_rank": 2 * i + 2,
+                "total_percent": 140,
+                "normalised_percent": 70,
+                "copy_percent": copies,
+                # A known segment without an estimate still leaves a gap.
+                "segment_ids": dict.fromkeys([*copies, "all:q2"], "A"),
+            }
+        )
+    render(tmp_path, item, rows, {"all_profiles_scale": "raw"})
+    midpoints = [1.5 + 2 * i for i in range(128)]
+    normalised, raw, page = figures
+    for figure, total in [(normalised, 70), (raw, 140), (page, 140)]:
+        axis = figure.axes[-1]
+        lines = {line.get_label(): line for line in axis.lines[1:-1]}
+        assert_trace(axis.lines[0], [(x, total) for x in midpoints])
+        assert_trace(lines["all:q18"], [(x, 80) for x in midpoints])
+        for group in range(2):
+            line = lines[f"g{group}:q1"]
+            assert_trace(line, *[[(x, 60), (x + 2, 60)] for x in midpoints[2 * group :: 4]])
+        for i in range(16):
+            line = lines[f"all:q{i + 2}"]
+            assert_trace(line, *[[(x, 0)] for x in midpoints[i::16]])
+            assert line.get_path().should_simplify == axis.lines[0].get_path().should_simplify
 
 
 @pytest.mark.parametrize("palette", ["categorical", "pastel"])

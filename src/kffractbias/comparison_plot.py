@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import colorsys
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -272,7 +272,7 @@ def plot_comparison(
         field = "normalised_percent" if normalised else "total_percent"
         y = [r[field] if r[field] is not None else math.nan for r in selected]
         # The numerical rank remains fixed; NA windows leave visible gaps.
-        _plot_trace(
+        total = _plot_trace(
             axis,
             x,
             y,
@@ -282,19 +282,28 @@ def plot_comparison(
             zorder=3,
             label="Total / expected copies" if normalised else "Total",
         )
-        keys = sorted({k for r in selected for k in r["copy_percent"]}, key=natural_key)
-        for key in keys:
-            segment_values = {r["segment_ids"][key] for r in selected if key in r["segment_ids"]}
-            for segment in sorted(segment_values):
-                values = [
-                    r["copy_percent"].get(key, math.nan)
-                    if r["segment_ids"].get(key) == segment
-                    else math.nan
-                    for r in selected
-                ]
-                _plot_trace(
+        positions: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+        for i, row in enumerate(selected):
+            segments = row["segment_ids"]
+            for key in row["copy_percent"]:
+                if key in segments:
+                    positions[key][segments[key]].append(i)
+        for key in sorted(positions, key=natural_key):
+            for segment in sorted(positions[key]):
+                ranks: list[float] = []
+                values: list[float] = []
+                previous = -1
+                for i in positions[key][segment]:
+                    # One gap suffices even if the same assignment returns much later.
+                    if ranks and i != previous + 1:
+                        ranks.append(x[i - 1])
+                        values.append(math.nan)
+                    ranks.append(x[i])
+                    values.append(selected[i]["copy_percent"][key])
+                    previous = i
+                line = _plot_trace(
                     axis,
-                    x,
+                    ranks,
                     values,
                     # Keep a rim of colour when the total coincides, including at zero.
                     marker_size=4,
@@ -303,6 +312,9 @@ def plot_comparison(
                     alpha=alpha,
                     label=key,
                 )
+                # Matplotlib chooses path simplification by length. Keep the
+                # full profile's setting even for compact copies.
+                line.get_path().should_simplify = total.get_path().should_simplify
         axis.axhline(100, color=".6", linestyle=":", linewidth=0.5)
         axis.set_title(chrom)
         axis.set_xlabel("Gene rank")
