@@ -716,6 +716,10 @@ def comparison_report(
             raise RuntimeError("Manifest changed during preparation")
         if config_digest is not None and sha256_file(frozen["plot_config"]) != config_digest:
             raise RuntimeError("Plot configuration changed during preparation")
+        if plot_config is not None:
+            from .plotting import preflight_plot
+
+            preflight_plot()
         profiles, audits, reference = [], [], None
         captured_items = []
         for item in items:

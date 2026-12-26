@@ -2,6 +2,7 @@ import csv
 import gzip
 import json
 import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -562,6 +563,35 @@ def test_report_cli_and_hashed_tables(tmp_path):
     assert summary["common_callable_loci"] == 12
     assert set(summary["output_sha256"]) == {"loci", "windows"}
     assert len(summary["inputs"]) == 5
+
+
+def test_report_checks_plot_dependency_before_building_loci(tmp_path, monkeypatch, capsys):
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    out = tmp_path / "out"
+    comparison_report(path, out)
+    plot = out / "comparison.raw.png"
+    plot.write_bytes(b"previous plot")
+    previous = {p: p.read_bytes() for p in out.glob("comparison.*")}
+    args = ["report", "--manifest", str(path), "--output-dir", str(out)]
+    args.extend(["--window-size", "3", "--minimum-anchors", "2", "--trim", "0"])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("report processing started without plotting support")
+
+    monkeypatch.setitem(sys.modules, "matplotlib.backends.backend_agg", None)
+    with monkeypatch.context() as guard:
+        guard.setattr("kffractbias.comparison.build_loci", unexpected)
+        guard.setattr("kffractbias.comparison._write_report_tables", unexpected)
+        assert main(args) == 2
+    error = capsys.readouterr().err
+    assert "Plotting requires matplotlib" in error and "--no-plot" in error
+    assert {p: p.read_bytes() for p in out.glob("comparison.*")} == previous
+    assert not list(out.glob(".comparison.staging-*"))
+
+    assert main([*args, "--no-plot"]) == 0
+    summary = json.loads((out / "comparison.report.json").read_text())
+    assert summary["estimable_windows_per_analysis"] == 8
+    assert not plot.exists()
 
 
 @pytest.mark.parametrize(

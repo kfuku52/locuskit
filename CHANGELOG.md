@@ -143,6 +143,8 @@ untagged development milestones, not published release artifacts. See the
 - Check manifests and plot configuration files before hashing. Reject duplicate
   JSON keys, boolean sizes, fractional DPI and nonfinite settings in
   `report --plot-config`, identifying the file and offending key.
+- Check for Matplotlib before `report` builds loci or writes tables when plots
+  are requested. Use `--no-plot` to generate tables without Matplotlib.
 - Reduce peak memory by streaming mappings, keeping only the segment details
   each mode needs and releasing evidence as locus rows are built. Reuse copy
   counts and segment evidence across overlapping windows. Write and count
