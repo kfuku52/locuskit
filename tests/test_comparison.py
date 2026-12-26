@@ -1,6 +1,7 @@
 import csv
 import gzip
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -122,6 +123,77 @@ def test_manifest_accepts_absent_or_empty_mapping_but_no_extra_columns(tmp_path)
     assert f"{path}:1" in str(exc.value) and "other" in str(exc.value)
     path.write_text(header.removesuffix("\tmapping_file") + "\n" + row.removesuffix("\t") + "\n")
     assert read_manifest(path) == [item]
+
+
+@pytest.mark.parametrize("key", ["target_bed", "query_bed", "synteny_file", "mapping_file"])
+@pytest.mark.parametrize("component", ["missing", "file"])
+def test_manifest_rejects_invalid_traversal_at_record_start(tmp_path, key, component):
+    item = fixture(tmp_path)
+    if component == "file":
+        (tmp_path / component).touch()
+    invalid = Path(component) / ".." / getattr(item, key).name
+    path = manifest(tmp_path, [replace(item, species="A\nB", **{key: invalid})])
+    with pytest.raises(ValueError) as error:
+        read_manifest(path)
+    message = str(error.value)
+    assert f"{path}:2" in message and key in message and str(invalid) in message
+
+
+def test_manifest_can_describe_missing_files_but_cannot_skip_missing_directories(tmp_path):
+    item = replace(fixture(tmp_path), query_bed=Path("../future/query.bed"))
+    directory = tmp_path / "reports"
+    directory.mkdir()
+    path = manifest(directory, [item])
+    assert read_manifest(path) == [replace(item, query_bed=tmp_path / "future/query.bed")]
+    invalid = Path("missing/../query.bed")
+    manifest(directory, [replace(item, query_bed=invalid)])
+    with pytest.raises(ValueError) as error:
+        read_manifest(path)
+    assert f"query_bed at {path}:2" in str(error.value) and str(invalid) in str(error.value)
+
+
+def test_report_checks_relative_paths_and_preserves_prior_results(tmp_path, capsys):
+    data = tmp_path / "data"
+    (data / "nested").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(data / "nested")
+    item = fixture(data)
+    path = manifest(tmp_path, [replace(item, mapping_file=Path("link/../first.mapping.tsv"))])
+    assert read_manifest(path) == [item]
+    out = tmp_path / "out"
+    args = ["report", "--manifest", str(path), "--output-dir", str(out), "--no-plot"]
+    args.extend(["--window-size", "3", "--minimum-anchors", "2", "--trim", "0"])
+    assert main(args) == 0
+    previous = {p: p.read_bytes() for p in out.glob("comparison.*")}
+    assert len(previous) == 3
+    capsys.readouterr()
+    invalid = data / "missing/../first.mapping.tsv"
+    manifest(tmp_path, [replace(item, mapping_file=invalid)])
+    assert main(args) == 2
+    error = capsys.readouterr().err
+    assert f"{path}:2" in error and "mapping_file" in error and str(invalid) in error
+    assert ".staging-" not in error and "Traceback" not in error
+    assert {p: p.read_bytes() for p in out.glob("comparison.*")} == previous
+
+
+@pytest.mark.parametrize("key", ["manifest", "plot_config_file"])
+def test_report_checks_regular_file_before_hashing(tmp_path, monkeypatch, key):
+    from kffractbias import comparison
+
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    digest = comparison.sha256_file
+
+    def guarded_digest(path):
+        if path == fifo:
+            pytest.fail("attempted to hash a FIFO")
+        return digest(path)
+
+    monkeypatch.setattr(comparison, "sha256_file", guarded_digest)
+    sources = {"manifest": manifest(tmp_path, [fixture(tmp_path)])}
+    sources[key] = fifo
+    with pytest.raises(ValueError, match="regular file") as error:
+        comparison_report(**sources, output_dir=tmp_path / "out")
+    assert str(fifo) in str(error.value)
 
 
 @pytest.mark.parametrize(

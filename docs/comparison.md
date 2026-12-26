@@ -10,7 +10,11 @@ kffractbias report --manifest comparisons.tsv --output-dir report --prefix compa
 The TSV manifest has `analysis_id`, `species`, `expected_copies`, `target_bed`,
 `query_bed`, `synteny_file` and `mapping_file`. With `--raw-unmasked` you can
 omit `mapping_file` or leave it empty. No other manifest columns are allowed.
-Paths are relative to the manifest. Analysis IDs must be unique. Write
+Relative paths start in the manifest's directory. Each input must lead to a
+regular file. In `data/../genes.bed`, `data` must be a directory or a symlink
+to one. The filesystem follows the symlink before stepping up to the parent.
+
+Analysis IDs must be unique. Write
 `expected_copies` as a positive integer without leading zeros. Every target BED
 must contain identical genes, sequence identifiers, coordinates, strands and order.
 

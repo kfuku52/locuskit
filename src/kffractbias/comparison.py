@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .io import Gene, open_text, read_bed, sha256_file
+from .io import Gene, open_text, read_bed, resolve_input_file, sha256_file
 from .provenance import source_metadata
 from .run import analysis_run, validate_prefix
 
@@ -90,6 +90,7 @@ class ComparisonInput:
 
 
 def read_manifest(path: Path) -> list[ComparisonInput]:
+    resolve_input_file(path)
     required = {
         "analysis_id",
         "species",
@@ -125,8 +126,10 @@ def read_manifest(path: Path) -> list[ComparisonInput]:
         for key in ["target_bed", "query_bed", "synteny_file", "mapping_file"]:
             value = row.get(key, "")
             try:
-                paths[key] = (path.parent / value).resolve() if value else None
-            except (OSError, RuntimeError, ValueError) as exc:
+                paths[key] = (
+                    resolve_input_file(path.parent / value, allow_missing=True) if value else None
+                )
+            except ValueError as exc:
                 raise ValueError(f"Invalid {key} at {path}:{line}: {exc}") from exc
             if key != "mapping_file" and paths[key] is None:
                 raise ValueError(f"Missing {key} at {path}:{line}")
@@ -653,13 +656,15 @@ def comparison_report(
         raise ValueError("comparison_scope must be shared or pairwise")
     if minimum_anchors < 1 or trim < 0:
         raise ValueError("Invalid callable-interior criteria")
+    resolve_input_file(manifest)
     manifest_digest = sha256_file(manifest)
     items = read_manifest(manifest)
-    sources = {"manifest": manifest.resolve()}
+    sources = {"manifest": manifest}
     config_digest = None
     if plot_config_file is not None:
         if plot_config is not None:
             raise ValueError("Specify a plot configuration object or file, not both")
+        resolve_input_file(plot_config_file)
         config_digest = sha256_file(plot_config_file)
         try:
             plot_config = json.loads(
@@ -671,7 +676,7 @@ def comparison_report(
             ) from exc
         if not isinstance(plot_config, dict):
             raise ValueError(f"--plot-config {plot_config_file} must be a JSON object")
-        sources["plot_config"] = plot_config_file.resolve()
+        sources["plot_config"] = plot_config_file
     for item in items:
         for key in ["target_bed", "query_bed", "synteny_file", "mapping_file"]:
             value = getattr(item, key)
@@ -683,11 +688,9 @@ def comparison_report(
     with _plot_config_context(plot_config_file):
         for i, name in enumerate(_font_files(config.get("font_files", []))):
             try:
-                path = (base / name).resolve(strict=True)
-            except (OSError, RuntimeError, ValueError) as exc:
+                path = resolve_input_file(base / name)
+            except ValueError as exc:
                 raise _PlotConfigError(f"font_files[{i}]: {exc}") from exc
-            if not path.is_file():
-                raise _PlotConfigError(f"font_files[{i}] must be a regular file: {path}")
             font_sources[f"font:{i}"] = path
     sources.update(font_sources)
     if plot_config_file is not None or "font_files" in config:

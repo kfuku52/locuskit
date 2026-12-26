@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import re
 import shlex
+import stat
 import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -110,6 +111,31 @@ def natural_key(value: str) -> tuple[object, ...]:
         int(token) if token.isdecimal() else token.lower() for token in re.split(r"(\d+)", value)
     )
     return parts, value
+
+
+def resolve_input_file(path: Path, *, allow_missing: bool = False) -> Path:
+    """Check the supplied traversal before resolve() can discard a component before '..'."""
+    try:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            if not allow_missing:
+                raise
+            # Discovery can name future files, but must reach the last '..'.
+            for parent in path.parents:
+                if parent.name == "..":
+                    parent.stat()
+                    break
+            resolved = path.resolve()
+            if resolved.exists():  # A symlink can itself contain a broken traversal.
+                raise
+            return resolved
+        if stat.S_ISREG(info.st_mode):
+            return path.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) else str(exc)
+        raise ValueError(f"Cannot access input {path}: {reason}") from exc
+    raise ValueError(f"Input must be a regular file: {path}")
 
 
 def sha256_file(path: str | Path) -> str:

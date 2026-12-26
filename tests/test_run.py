@@ -4,12 +4,14 @@ import hashlib
 import json
 import multiprocessing
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from kffractbias.analysis import AnalysisConfig, calculate_fractionation_bias
+from kffractbias.analysis import AnalysisConfig, calculate_fractionation_bias, preflight_analysis
 from kffractbias.cli import main
+from kffractbias.io import read_bed
 from kffractbias.run import RecoveryRequired, analysis_run, commit_outputs, exclusive_output_lock
 
 
@@ -29,6 +31,54 @@ def calculation(tmp_path, prefix, bed_name="genes.bed.gz"):
     return AnalysisConfig(
         anchors, "jcvi", target, query, tmp_path / "out", prefix, window_size=1, make_plot=False
     )
+
+
+@pytest.mark.parametrize("key", ["target_bed", "query_bed", "synteny_path", "additional_inputs"])
+@pytest.mark.parametrize("component", ["missing", "file"])
+def test_invalid_input_traversal_fails_before_publication(tmp_path, key, component):
+    config = calculation(tmp_path, "demo")
+    source = getattr(config, key) if key != "additional_inputs" else config.target_bed
+    if component == "file":
+        (source.parent / component).touch()
+    invalid = source.parent / component / ".." / source.name
+    bad = replace(config, **{key: {"extra": invalid} if key == "additional_inputs" else invalid})
+    with pytest.raises(ValueError) as error:
+        preflight_analysis(bad, read_bed(config.target_bed), read_bed(config.query_bed))
+    assert str(invalid) in str(error.value)
+
+    config.output_dir.mkdir()
+    old = config.output_dir / "demo.genes.tsv"
+    old.write_text("previous")
+    with pytest.raises(ValueError) as error:
+        calculate_fractionation_bias(bad)
+    assert str(invalid) in str(error.value)
+    assert old.read_text() == "previous"
+    assert list(config.output_dir.iterdir()) == [old]
+
+
+def test_input_parent_follows_directory_symlink_before_dotdot(tmp_path):
+    config = calculation(tmp_path, "demo")
+    nested = config.target_bed.parent / "nested"
+    nested.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(nested)
+    source = link / ".." / config.target_bed.name
+    result = calculate_fractionation_bias(
+        replace(config, target_bed=source, output_dir=tmp_path / "future/../out")
+    )
+    summary = json.loads(result.summary_path.read_text())
+    assert summary["inputs"]["target_bed"]["path"] == str(config.target_bed.resolve())
+    assert result.genes_path.read_text().splitlines()[1:] == ["chr1\tt1\t1\tchrA\t1\tq1"]
+
+
+def test_snapshot_rejects_invalid_traversal_even_for_a_known_label(tmp_path):
+    source = tmp_path / "input"
+    source.write_text("original")
+    with analysis_run(tmp_path / "out", "demo", {"a": source}) as run:
+        invalid = tmp_path / "missing/../input"
+        with pytest.raises(ValueError) as error:
+            run.capture_inputs({"a": invalid})
+        assert str(invalid) in str(error.value)
 
 
 def test_long_gzip_snapshots_keep_distinct_sources_and_hashes(tmp_path):

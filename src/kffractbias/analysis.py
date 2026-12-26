@@ -20,6 +20,7 @@ from .io import (
     natural_key,
     parse_synteny_pairs,
     read_bed,
+    resolve_input_file,
     sha256_file,
     validate_disjoint_identifiers,
 )
@@ -145,15 +146,12 @@ def _validate_config(config: AnalysisConfig) -> None:
 
 
 def _input_paths(config: AnalysisConfig) -> dict[str, Path]:
-    paths = {
-        "synteny": Path(config.synteny_path).resolve(),
-        "target_bed": Path(config.target_bed).resolve(),
-        "query_bed": Path(config.query_bed).resolve(),
+    return {
+        "synteny": Path(config.synteny_path),
+        "target_bed": Path(config.target_bed),
+        "query_bed": Path(config.query_bed),
+        **{label: Path(path) for label, path in sorted(config.additional_inputs.items())},
     }
-    paths.update(
-        {label: Path(path).resolve() for label, path in sorted(config.additional_inputs.items())}
-    )
-    return paths
 
 
 def _runtime_metadata() -> dict[str, Any]:
@@ -246,6 +244,8 @@ def preflight_analysis(
 ) -> dict[str, int]:
     """Validate selectors and estimate dense output before expensive alignment."""
     _validate_config(config)
+    for path in _input_paths(config).values():
+        resolve_input_file(path, allow_missing=True)
     target = _filter_genes(target_genes, config.target_seqids, config.exclude_seqid_regex, "target")
     query = _filter_genes(query_genes, config.query_seqids, config.exclude_seqid_regex, "query")
     _validate_pairwise_identifiers(

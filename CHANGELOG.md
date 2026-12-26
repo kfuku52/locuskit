@@ -7,6 +7,9 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reject FractBias input paths that skip a missing directory or a regular
+  file with `..`. Identify the manifest record and column for invalid report
+  references and check manifest and plot configuration files before hashing.
 - Let parallel `neighbors-batch` runs start another family after each table
   is written in manifest order, keeping the same `--jobs` limit.
 - Stream FractBias `report` mapping rows to reduce peak memory. Reject blank

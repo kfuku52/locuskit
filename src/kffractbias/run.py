@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .io import sha256_file
+from .io import resolve_input_file, sha256_file
 
 
 def validate_prefix(prefix: str) -> None:
@@ -45,8 +45,9 @@ def output_paths(output_dir: Path, prefix: str) -> dict[str, Path]:
 
 def validate_separation(inputs: Mapping[str, Path], outputs: Mapping[str, Path]) -> None:
     for input_label, input_path in inputs.items():
+        source = resolve_input_file(input_path)
         for output_label, output_path in outputs.items():
-            same = input_path.resolve() == output_path.resolve()
+            same = source == output_path.resolve()
             try:
                 same = same or input_path.samefile(output_path)
             except OSError:
@@ -253,13 +254,11 @@ class RunContext:
         """Freeze outside sources; watch already-private generated inputs."""
         self.require_active(self.output_dir, self.prefix)
         for label, source in inputs.items():
-            source = source.resolve()
+            source = resolve_input_file(source)
             if label in self.inputs:
                 if self.inputs[label]["path"] != str(self.published_path(source)):
                     raise ValueError(f"Input label was reused for a different path: {label}")
                 continue
-            if not source.is_file():
-                raise ValueError(f"Input must be a regular file: {source}")
             if source in self._snapshots:
                 frozen = self._snapshots[source]
                 expected = self._checks[source]
