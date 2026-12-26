@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
@@ -212,6 +213,40 @@ def build_loci(
     return target, loci, audit
 
 
+class _CopyCounts:
+    """Copy hits and segment multiplicities in a sliding range of callable loci."""
+
+    def __init__(self) -> None:
+        self.left = self.right = 0
+        self.present: dict[str, int] = defaultdict(int)
+        self.hits: dict[str, int] = defaultdict(int)
+        self.segments: dict[str, dict[str, int]] = defaultdict(dict)
+
+    def move(self, profile: list[dict[str, Any]], valid: list[int], lo: int, hi: int) -> None:
+        # Skipped windows (insufficient coverage or mixed groups) can leave a gap.
+        for i in valid[self.left : min(lo, self.right)]:
+            self._update(profile[i], -1)
+        for i in valid[max(self.right, lo) : hi]:
+            self._update(profile[i], 1)
+        self.left, self.right = lo, hi
+
+    def _update(self, row: dict[str, Any], delta: int) -> None:
+        # A copy can be assessed at several loci with zero detections.
+        for key, hit in row["copies"].items():
+            self.present[key] += delta
+            self.hits[key] += delta * hit
+            if not self.present[key]:
+                del self.present[key], self.hits[key]
+        for key, labels in row["segments"].items():
+            native = self.segments[key]
+            for label in labels:
+                native[label] = native.get(label, 0) + delta
+                if not native[label]:
+                    del native[label]
+            if not native:
+                del self.segments[key]
+
+
 def aligned_windows(
     profiles: list[list[dict[str, Any]]],
     *,
@@ -232,40 +267,66 @@ def aligned_windows(
     if not profiles or any(identity(p) != identity(profiles[0]) for p in profiles[1:]):
         raise ValueError("Profiles must have identical reference loci, coordinates and order")
     shared = [all(p[i]["callable"] for p in profiles) for i in range(len(profiles[0]))]
-    selected = [
-        i
-        for i in range(len(shared))
-        if denominator == "all"
-        or (denominator == "callable" and shared[i])
-        or (denominator == "syntenic" and all(p[i]["retained_copies"] > 0 for p in profiles))
-    ]
     by_chr: dict[str, list[int]] = defaultdict(list)
-    for i in selected:
-        by_chr[profiles[0][i]["target_seqid"]].append(i)
+    for i, called in enumerate(shared):
+        if (
+            denominator == "all"
+            or (denominator == "callable" and called)
+            or (denominator == "syntenic" and all(p[i]["retained_copies"] > 0 for p in profiles))
+        ):
+            by_chr[profiles[0][i]["target_seqid"]].append(i)
     results: list[list[dict[str, Any]]] = [[] for _ in profiles]
     for chrom, indices in by_chr.items():
-        totals = [[0] for _ in profiles]
-        for i in indices:
-            for a, p in enumerate(profiles):
-                totals[a].append(totals[a][-1] + (p[i]["retained_copies"] if shared[i] else 0))
-        for start in range(0, len(indices) - window_size + 1, step_size):
-            end = start + window_size
-            members = indices[start:end]
-            valid = [i for i in members if shared[i]]
-            n = len(valid)
-            estimable = n / window_size >= minimum_callable_fraction
-            for a, p in enumerate(profiles):
-                count = totals[a][end] - totals[a][start]
+        starts = range(0, len(indices) - window_size + 1, step_size)
+        if not starts:
+            continue
+        valid = [i for i in indices if shared[i]]
+        # Updating both edges costs more than a direct scan for small overlaps.
+        reuse = len(starts) > 1 and 4 * step_size <= window_size
+        for a, p in enumerate(profiles):
+            totals = [0]
+            group_starts = []
+            group_start = 0
+            for j, i in enumerate(valid):
+                totals.append(totals[-1] + p[i]["retained_copies"])
+                if not independent_copies:
+                    # The group at the last callable locus must extend back to the first.
+                    if j and p[i]["group_id"] != p[valid[j - 1]]["group_id"]:
+                        group_start = j
+                    group_starts.append(group_start)
+            window = _CopyCounts() if reuse else None
+            for start in starts:
+                end = start + window_size
+                first, last = indices[start], indices[end - 1]
+                # Keep endpoints on the selected axis, even when they are uncallable.
+                lo, hi = start, end
+                if len(valid) != len(indices):
+                    lo, hi = bisect_left(valid, first), bisect_right(valid, last)
+                n = hi - lo
+                estimable = n / window_size >= minimum_callable_fraction
+                count = totals[hi] - totals[lo]
                 copies: dict[str, float] = {}
                 segments: dict[str, str] = {}
-                if estimable and (
-                    independent_copies or len({p[i]["group_id"] for i in valid}) == 1
-                ):
-                    keys = set().union(*(p[i]["copies"] for i in valid))
-                    for key in sorted(keys):
-                        native = {s for i in valid for s in p[i]["segments"].get(key, [])}
+                if estimable and (independent_copies or group_starts[hi - 1] <= lo):
+                    if window is not None:
+                        window.move(p, valid, lo, hi)
+                        keys = sorted(window.hits)
+                    else:
+                        rows = [p[i] for i in valid[lo:hi]]
+                        keys = sorted({k for r in rows for k in r["copies"]})
+                    for key in keys:
+                        native = (
+                            window.segments.get(key)
+                            if window is not None
+                            else {s for r in rows for s in r["segments"].get(key, [])}
+                        )
                         if native and (independent_copies or len(native) == 1):
-                            copies[key] = 100 * sum(p[i]["copies"].get(key, 0) for i in valid) / n
+                            hits = (
+                                window.hits[key]
+                                if window is not None
+                                else sum(r["copies"].get(key, 0) for r in rows)
+                            )
+                            copies[key] = 100 * hits / n
                             # A changing evidence signature breaks the plotted curve.
                             # Fragment OR does not imply physical or parental phasing.
                             segments[key] = (
@@ -276,10 +337,10 @@ def aligned_windows(
                 results[a].append(
                     {
                         "target_seqid": chrom,
-                        "start_gene": p[members[0]]["target_gene"],
-                        "end_gene": p[members[-1]]["target_gene"],
-                        "start_rank": p[members[0]]["target_rank"],
-                        "end_rank": p[members[-1]]["target_rank"],
+                        "start_gene": p[first]["target_gene"],
+                        "end_gene": p[last]["target_gene"],
+                        "start_rank": p[first]["target_rank"],
+                        "end_rank": p[last]["target_rank"],
                         "window_size": window_size,
                         "common_callable_genes": n,
                         "retained_copies": count if estimable else None,

@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Speed up overlapping FractBias report windows by reusing copy counts and
+  segment evidence across adjacent windows.
 - Speed up dense FractBias TSV output by reusing formatted retention values
   and preparing the column selector once per table.
 - Report corrupt gzip streams, invalid UTF-8 and inaccessible input paths

@@ -144,6 +144,46 @@ def test_inclusive_callable_fraction_boundary():
         assert windows[0][0]["total_percent"] == expected
 
 
+@pytest.mark.parametrize("independent", [False, True])
+def test_overlapping_windows_match_isolated_windows(independent):
+    profile = []
+    for i in range(36):
+        group = "A" if i < 9 else "B"
+        key = f"{group}:1"
+        called = i not in {2, 25} and not 17 <= i < 24
+        hit = int(called and i % 3 == 0)
+        fragments = ["z", "a"] if i in {5, 6, 26} else ["z"]
+        profile.append(
+            {
+                "target_seqid": "chr1",
+                "target_gene": f"g{i}",
+                "target_rank": 2 * i + 1,
+                "group_id": group,
+                "callable": int(called),
+                "retained_copies": hit,
+                "expected_copies": 2,
+                "copies": {key: hit, f"{group}:2": 0} if called else {},
+                "segments": {key: fragments, f"{group}:2": ["b"]} if called else {},
+            }
+        )
+
+    options = {
+        "window_size": 7,
+        "denominator": "all",
+        "minimum_callable_fraction": 5 / 7,
+        "independent_copies": independent,
+    }
+    dense, mask = aligned_windows([profile], step_size=1, **options)
+    assert len(dense[0]) == len(profile) - 6
+    assert dense[0][17]["common_callable_genes"] == 0
+    assert dense[0][-1]["copy_percent"] == {"B:1": 200 / 7, "B:2": 0.0}
+    for start, row in enumerate(dense[0]):
+        # Recompute in isolation across group changes, repeated fragments and a coverage gap.
+        single, subset = aligned_windows([profile[start : start + 7]], step_size=7, **options)
+        assert subset == mask[start : start + 7]
+        assert row == single[0][0]
+
+
 def test_reference_must_match_outside_selected_chromosomes(tmp_path):
     a, b = fixture(tmp_path, "a"), fixture(tmp_path, "b")
     other = tmp_path / "other.bed"
