@@ -334,33 +334,98 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("formats", help="Describe supported synteny formats")
     subparsers.add_parser("version", help="Print the kfFractBias version")
     report = subparsers.add_parser(
-        "report", help="Compare copy-aware profiles on one shared reference"
+        "report",
+        help="Compare copy-aware profiles on one shared reference",
+        description="Compare copy profiles on identical reference BED coordinates. "
+        "Masked reports require a mapping_file TSV per query with gene_id, group_id, copy "
+        "and segment_id.",
+        epilog="Output suffixes are .loci.tsv, .report_windows.tsv and .report.json. "
+        "By default Matplotlib also writes .normalised.{pdf,png,svg}, .raw.{pdf,png,svg} "
+        "and .profiles_all.pdf.",
     )
-    report.add_argument("--manifest", required=True, type=_path)
-    report.add_argument("--output-dir", required=True, type=_output_path)
-    report.add_argument("--prefix", default="comparison", type=_prefix)
-    report.add_argument("--window-size", type=_positive_int, default=100)
-    report.add_argument("--step-size", type=_positive_int, default=1)
-    report.add_argument("--denominator", choices=("all", "syntenic", "callable"), default="all")
+    report.add_argument(
+        "--manifest",
+        required=True,
+        type=_path,
+        help="TSV with analysis_id, species, expected_copies, target_bed, query_bed, "
+        "synteny_file (JCVI anchors) and mapping_file (optional with --raw-unmasked). "
+        "Paths are relative to the manifest.",
+    )
+    report.add_argument(
+        "--output-dir", required=True, type=_output_path, help="Directory for report files"
+    )
+    report.add_argument(
+        "--prefix", default="comparison", type=_prefix, help="Filename prefix (default %(default)s)"
+    )
+    report.add_argument(
+        "--window-size",
+        type=_positive_int,
+        default=100,
+        help="Selected genes per complete window (default %(default)s)",
+    )
+    report.add_argument(
+        "--step-size",
+        type=_positive_int,
+        default=1,
+        help="Advance by this many selected genes (default %(default)s)",
+    )
+    report.add_argument(
+        "--denominator",
+        choices=("all", "syntenic", "callable"),
+        default="all",
+        help="Before windowing, select all reference genes (default), genes with a detected "
+        "copy (syntenic) or callable genes even without a hit (callable).",
+    )
     report.add_argument(
         "--comparison-scope",
         choices=("shared", "pairwise"),
         default="shared",
-        help="Shared reference opportunities or independent reference/query pairs (default: shared)",
+        help="Test detection and callability in every analysis (shared, default) "
+        "or per pair (pairwise).",
     )
-    report.add_argument("--minimum-callable-fraction", type=_unit_interval, default=1.0)
-    report.add_argument("--minimum-anchors", type=_positive_int, default=10)
-    report.add_argument("--trim", type=int, default=5)
+    report.add_argument(
+        "--minimum-callable-fraction",
+        type=_unit_interval,
+        default=1.0,
+        help="Minimum callable share per window (0 < f <= 1, default %(default)s). "
+        "Percentages use only callable genes. Below the threshold, estimates stay blank.",
+    )
+    report.add_argument(
+        "--minimum-anchors",
+        type=_positive_int,
+        default=10,
+        help="Distinct reference anchors needed per block and copy segment for a callable "
+        "interior (default %(default)s)",
+    )
+    report.add_argument(
+        "--trim",
+        type=int,
+        default=5,
+        help="Trim this many reference gene ranks from each end of the anchor span "
+        "(>= 0, default %(default)s)",
+    )
     report.add_argument(
         "--raw-unmasked",
         action="store_true",
-        help="Unmasked descriptive profiles for legacy reproduction",
+        help="Skip masking and count detected copies (native query sequences if no mapping). "
+        "All loci count as callable. Missing hits do not establish gene loss.",
     )
-    report.add_argument("--target-seqids", action="append", default=[])
     report.add_argument(
-        "--plot-config", type=_path, help="JSON with fonts, dimensions and representative sequences"
+        "--target-seqids",
+        action="append",
+        default=[],
+        help="Select reference sequence IDs (default all). Use commas or repeat the option.",
     )
-    report.add_argument("--no-plot", action="store_true")
+    report.add_argument(
+        "--plot-config",
+        type=_path,
+        help="JSON for plot styles and displayed sequences. Incompatible with --no-plot.",
+    )
+    report.add_argument(
+        "--no-plot",
+        action="store_true",
+        help="Skip plots and remove existing report plots for this prefix on success.",
+    )
     return parser
 
 

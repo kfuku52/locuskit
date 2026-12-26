@@ -9,6 +9,23 @@ from kffractbias.comparison import comparison_report
 from locuskit.cli import main as locuskit_main
 
 
+@pytest.mark.parametrize(("entry", "prefix"), [(main, []), (locuskit_main, ["fractbias"])])
+def test_report_help(entry, prefix, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        entry([*prefix, "report", "--help"])
+    assert exit_info.value.code == 0
+    output = capsys.readouterr()
+    assert not output.err
+    help_text = " ".join(output.out.split())
+    assert "Masked reports require a mapping_file" in help_text
+    assert "genes with a detected copy (syntenic)" in help_text
+    assert "0 < f <= 1, default 1.0" in help_text
+    assert "only callable genes" in help_text
+    assert "native query sequences if no mapping" in help_text
+    assert ".report_windows.tsv" in help_text
+    assert ".profiles_all.pdf" in help_text
+
+
 def write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path

@@ -11,6 +11,29 @@ from locuskit.neighbors import extract
 from locuskit.tables import write_table
 
 
+@pytest.mark.parametrize(
+    ("command", "phrases"),
+    [
+        ("loci", ("species_id, assembly_id and gff", "locus_id to gene_id")),
+        ("map-proteins", ("protein_id to gene_id", "FASTA with gene_id headers")),
+        ("neighbors", ("gene and species columns", "default 5", "-1 upstream, +1 downstream")),
+        ("neighbors-batch", ("focal_tsv and out_file", "per DIAMOND search", "default 0.01")),
+        ("validate", ("context TSV", "exact match", "gene, species")),
+        ("import-legacy", ("missing species", "legacy_unknown")),
+        ("export-legacy", ("grouped neighbors only", "Omits focal rows")),
+    ],
+)
+def test_neighborhood_help(command, phrases, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main([command, "--help"])
+    assert exit_info.value.code == 0
+    output = capsys.readouterr()
+    assert not output.err
+    help_text = " ".join(output.out.split())
+    for phrase in phrases:
+        assert phrase in help_text
+
+
 def table(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
