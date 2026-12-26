@@ -59,6 +59,44 @@ def _plot_trace(
     axis.plot(x, y, **style)
 
 
+def _rank_ticks(
+    axis: Any, midpoints: Iterable[float], *, bins: int = 8, abbreviate: bool = False
+) -> None:
+    from matplotlib.ticker import MaxNLocator
+
+    low, high = axis.get_xlim()
+    low = max(1, low)
+    # Queries can share midpoints. Stop collecting once we need a regular scale.
+    max_midpoints = 6
+    distinct: set[float] = set()
+    for rank in midpoints:
+        if low <= rank <= high:
+            distinct.add(rank)
+            if len(distinct) > max_midpoints:
+                break
+    ticks: list[float] = []
+    if len(distinct) <= max_midpoints:
+        # A few windows can be crowded together on a full reference chromosome.
+        for rank in sorted(distinct):
+            if not ticks or rank - ticks[-1] > (high - low) / (bins + 1):
+                ticks.append(rank)
+    if not ticks:
+        locator = MaxNLocator(bins, integer=True, min_n_ticks=1)
+        # set_xticks expands the view for any locator ticks outside the limits.
+        ticks = [t for t in locator.tick_values(low, high) if low <= t <= high]
+    # Keep a second point of reference if thinning or clipping left just one tick.
+    if len(ticks) == 1 and len(distinct) != 1:
+        end = math.floor(high) if ticks[0] <= (low + high) / 2 else math.ceil(low)
+        ticks = sorted({ticks[0], end})
+
+    def label(rank: float) -> str:
+        if abbreviate and rank >= 1000:
+            return str(rank / 1000).removesuffix(".0") + "k"
+        return str(rank).removesuffix(".0")
+
+    axis.set_xticks(ticks, labels=[label(t) for t in ticks])
+
+
 def _panels(rows: Iterable[WindowRow]) -> Iterator[tuple[str, list[tuple[str, array, array]]]]:
     # RetentionProfile emits target, query, window order. Retain numeric arrays
     # for one bounded page, never a copy of the entire window table.
@@ -115,6 +153,7 @@ def plot_windows(
                     color_map = colormaps["turbo"].resampled(len(series))
                     for index, (query, x, y) in enumerate(series):
                         _plot_trace(axis, x, y, linewidth=1.5, label=query, color=color_map(index))
+                    _rank_ticks(axis, (rank for _, x, _ in series for rank in x))
                     axis.set_title(f"{target_name}: {target}", loc="left", fontweight="bold")
                     axis.set_xlabel(f"Target gene rank (window={window_size})")
                     axis.set_ylabel("Retention (%)")

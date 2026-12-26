@@ -21,7 +21,7 @@ def plot_comparison(
     *,
     target_seqids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    from .plotting import _figure, _plot_trace, preflight_plot
+    from .plotting import _figure, _plot_trace, _rank_ticks, preflight_plot
 
     preflight_plot()
     from matplotlib import colormaps, font_manager, rc_context
@@ -30,7 +30,6 @@ def plot_comparison(
     from matplotlib.legend_handler import HandlerTuple
     from matplotlib.lines import Line2D
     from matplotlib.text import Text
-    from matplotlib.ticker import FuncFormatter, MaxNLocator
 
     allowed = {
         "font_family",
@@ -209,7 +208,13 @@ def plot_comparison(
                 )
 
     def curves(
-        axis: Any, item: ComparisonInput, rows: list[dict[str, Any]], chrom: str, normalised: bool
+        axis: Any,
+        item: ComparisonInput,
+        rows: list[dict[str, Any]],
+        chrom: str,
+        normalised: bool,
+        *,
+        bins: int = 4,
     ) -> None:
         selected = [r for r in rows if r["target_seqid"] == chrom]
         x = [(r["start_rank"] + r["end_rank"]) / 2 for r in selected]
@@ -252,12 +257,7 @@ def plot_comparison(
         axis.set_xlabel("Gene rank")
         count = reference_counts[chrom]
         axis.set_xlim((1, count) if count > 1 else (0.5, 1.5))
-        axis.xaxis.set_major_locator(MaxNLocator(4, integer=True))
-        axis.xaxis.set_major_formatter(
-            FuncFormatter(
-                lambda value, position: f"{value / 1000:g}k" if abs(value) >= 1000 else f"{value:g}"
-            )
-        )
+        _rank_ticks(axis, x, bins=bins, abbreviate=True)
         axis.spines[["top", "right"]].set_visible(False)
         if not any(math.isfinite(v) for v in y):
             axis.text(0.5, 0.5, "Not estimable", transform=axis.transAxes, ha="center")
@@ -372,10 +372,9 @@ def plot_comparison(
                     sub = grid[index, 1].subgridspec(1, len(representatives))
                     for j, chrom in enumerate(representatives):
                         trace = figure.add_subplot(sub[0, j])
-                        curves(trace, item, rows, chrom, normalised)
+                        curves(trace, item, rows, chrom, normalised, bins=2)
                         if j == 0:
                             trace.set_ylabel("Syntelog detection (%)")
-                        trace.xaxis.set_major_locator(MaxNLocator(2))
                 add_legend(figure, normalised)
                 finish(figure)
                 for ext in ["pdf", "png", "svg"]:

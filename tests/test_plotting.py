@@ -10,9 +10,58 @@ def write(path: Path, text: str) -> Path:
     return path
 
 
-def test_single_window_markers_and_literal_labels(tmp_path, monkeypatch):
-    mpl = pytest.importorskip("matplotlib")
+@pytest.fixture
+def pages(monkeypatch):
+    pytest.importorskip("matplotlib")
     from matplotlib.backends.backend_pdf import PdfPages
+
+    figures = []
+    savefig = PdfPages.savefig
+
+    def capture(pdf, figure, **kwargs):
+        figures.append(figure)
+        return savefig(pdf, figure, **kwargs)
+
+    monkeypatch.setattr(PdfPages, "savefig", capture)
+    return figures
+
+
+@pytest.mark.parametrize("size, midpoint", [(3, 2), (4, 2.5)])
+def test_rank_ticks_follow_distinct_window_midpoints(tmp_path, pages, size, midpoint):
+    from kffractbias.io import Gene
+    from kffractbias.plotting import plot_windows
+    from kffractbias.profiles import RetentionProfile
+
+    profile = RetentionProfile(
+        {
+            chrom: [Gene(chrom, i, i + 1, f"{chrom}_{i}") for i in range(length)]
+            for chrom, length in [("a", size), ("b", size + 4), ("c", size + 200)]
+        },
+        ["q1", "q2"],
+        {},
+        size,
+        2,
+    )
+    plot_windows(
+        profile.window_rows(),
+        tmp_path / "plot.pdf",
+        tmp_path / "plot.png",
+        target_name="T",
+        query_name="Q",
+        window_size=size,
+    )
+    single, few, many = pages[0].axes
+    for axis, expected in [(single, [midpoint]), (few, [midpoint, midpoint + 2, midpoint + 4])]:
+        assert list(axis.get_xticks()) == expected
+        assert [t.get_text() for t in axis.get_xticklabels()] == list(map(str, expected))
+    ticks = many.get_xticks()
+    assert 2 <= len(ticks) <= 10
+    assert all(many.get_xlim()[0] <= t <= many.get_xlim()[1] and t.is_integer() for t in ticks)
+    assert [t.get_text() for t in many.get_xticklabels()] == [str(int(t)) for t in ticks]
+
+
+def test_single_window_markers_and_literal_labels(tmp_path, pages):
+    import matplotlib as mpl
 
     from kffractbias.io import Gene
     from kffractbias.plotting import plot_windows
@@ -29,14 +78,6 @@ def test_single_window_markers_and_literal_labels(tmp_path, monkeypatch):
         1,
         1,
     )
-    pages = []
-    savefig = PdfPages.savefig
-
-    def capture(pdf, figure, **kwargs):
-        pages.append(figure)
-        return savefig(pdf, figure, **kwargs)
-
-    monkeypatch.setattr(PdfPages, "savefig", capture)
     before = mpl.rcParams.copy()
     plot_windows(
         profile.window_rows(),

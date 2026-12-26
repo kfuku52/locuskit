@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Label short FractBias retention and comparison plots at distinct window
+  midpoints, including half ranks. Keep comparison axes at full reference length.
 - Show isolated FractBias window estimates as dots in retention and comparison
   plots. Preserve leading underscores in retention legends and display dollar
   signs literally in figure labels.

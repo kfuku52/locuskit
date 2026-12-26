@@ -62,10 +62,67 @@ def render(tmp_path, item, rows, config):
     )
 
 
-def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, monkeypatch):
+@pytest.fixture
+def figures(monkeypatch):
+    from matplotlib.figure import Figure
+
+    saved = []
+    savefig = Figure.savefig
+
+    def capture(figure, path, **kwargs):
+        if figure not in saved:
+            saved.append(figure)
+        return savefig(figure, path, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", capture)
+    return saved
+
+
+def test_rank_ticks_on_representative_and_all_reference_plots(tmp_path, figures):
+    item, rows = inputs(tmp_path, series_count=2)
+    with item.target_bed.open("a") as bed:
+        for chrom, length in [("long", 4000), ("cluster", 100), ("wide", 2000), ("tiny", 1)]:
+            for i in range(length):
+                bed.write(f"{chrom}\t{i}\t{i + 1}\t{chrom}_{i}\n")
+    windows = [
+        rows[0],  # One midpoint at 2 on a six-gene chromosome.
+        *[dict(row, end_rank=row["start_rank"] + 1) for row in rows[2:]],
+        *[
+            dict(rows[0], target_seqid="long", start_rank=i, end_rank=i + 2)
+            for i in range(1, 3999, 100)
+        ],
+        *[dict(rows[0], target_seqid="cluster", start_rank=i, end_rank=i + 97) for i in (1, 2)],
+        dict(rows[0], target_seqid="wide", end_rank=2000),
+    ]
+    order = ["chr1", "chr2", "long", "cluster", "wide", "tiny"]
+    result = render(tmp_path, item, windows, {"reference_seqids": order, "width_pt": 650})
+    normalised, raw, *pages, cluster, wide, empty = figures
+    assert result["all_reference_pages"] == len(order)
+
+    def check_ticks(axis, limits, positions, labels):
+        assert axis.get_xlim() == limits
+        assert list(axis.get_xticks()) == positions
+        assert [t.get_text() for t in axis.get_xticklabels()] == labels
+
+    check_ticks(cluster.axes[0], (1, 100), [49.5, 100], ["49.5", "100"])
+    check_ticks(wide.axes[0], (1, 2000), [1000.5], ["1.0005k"])
+    check_ticks(empty.axes[0], (0.5, 1.5), [1], ["1"])
+    for axes in [normalised.axes[1:], raw.axes[1:], [page.axes[0] for page in pages]]:
+        single, few, many = axes
+        assert single.get_ylim() == few.get_ylim() == many.get_ylim()
+        check_ticks(single, (1, 6), [2], ["2"])
+        check_ticks(few, (1, 6), [1.5, 4.5], ["1.5", "4.5"])
+        assert many.get_xlim() == (1, 4000)
+        ticks = many.get_xticks()
+        assert all(1 <= t <= 4000 and t.is_integer() for t in ticks)
+        labels = [t.get_text() for t in many.get_xticklabels()]
+        assert len(set(labels)) == len(ticks) >= 2
+        assert "4k" in labels
+
+
+def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, figures):
     import matplotlib as mpl
     import numpy as np
-    from matplotlib.figure import Figure
 
     item, _ = inputs(tmp_path, series_count=2)
     item = replace(item, species="Example_sp$1$")
@@ -88,15 +145,6 @@ def test_isolated_estimates_at_gaps_and_fragment_switches(tmp_path, monkeypatch)
             }
         )
     rows.append({**rows[0], "target_seqid": "chr2"})  # Only a missing window.
-    figures = []
-    savefig = Figure.savefig
-
-    def capture(figure, path, **kwargs):
-        if figure not in figures:
-            figures.append(figure)
-        return savefig(figure, path, **kwargs)
-
-    monkeypatch.setattr(Figure, "savefig", capture)
     before = mpl.rcParams.copy()
     render(tmp_path, item, rows, {"reference_seqids": [chrom, "chr2"]})
     normalised, raw, first_page, empty_page = figures
