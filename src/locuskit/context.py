@@ -8,7 +8,7 @@ from operator import attrgetter
 from pathlib import Path
 
 from .loci import Locus
-from .tables import evalue, identifier, integer, open_table, write_table
+from .tables import _open_numbered_table, evalue, identifier, integer, write_table
 
 COLUMNS = (
     "schema_version",
@@ -128,6 +128,24 @@ def _known_positions(
     return positions
 
 
+def _check_missing_statuses(by_focal: dict[str, ContextRow]) -> None:
+    # Keep one reproducible example per species and status, regardless of row order.
+    unannotated: dict[str, str] = {}
+    missing_loci: dict[str, str] = {}
+    for gene, row in by_focal.items():
+        species = row.species_id
+        if row.status == "annotation_missing":
+            unannotated[species] = min(gene, unannotated.get(species, gene))
+        elif row.status == "locus_missing":
+            missing_loci[species] = min(gene, missing_loci.get(species, gene))
+    if conflicts := unannotated.keys() & missing_loci.keys():
+        species = min(conflicts)
+        raise ValueError(
+            f"Species {species!r} cannot have both annotation_missing "
+            f"(focal {unannotated[species]!r}) and locus_missing (focal {missing_loci[species]!r})"
+        )
+
+
 def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = None) -> None:
     by_focal: dict[str, ContextRow] = {}
     neighbors: dict[str, dict[int, ContextRow]] = defaultdict(dict)
@@ -227,6 +245,7 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
         )
     if focals is not None and {k: row.species_id for k, row in by_focal.items()} != focals:
         raise ValueError("Context focal IDs/species differ from the gene-to-species mapping")
+    _check_missing_statuses(by_focal)
     positions = _known_positions(coordinates)
     for gene, focal in by_focal.items():
         linked = neighbors.get(gene, {})
@@ -289,9 +308,9 @@ def validate_context(rows: list[ContextRow], focals: dict[str, str] | None = Non
         raise ValueError("Homology group size is smaller than the observed group membership")
 
 
-def parse_row(row: dict[str, str], path: Path, identifiers: dict[str, str]) -> ContextRow:
+def _parse_fields(row: dict[str, str], identifiers: dict[str, str]) -> ContextRow:
     if row["schema_version"] != ("2" if "circular_length" in row else "1"):
-        raise ValueError(f"{path}: unsupported context schema version {row['schema_version']!r}")
+        raise ValueError(f"unsupported context schema version {row['schema_version']!r}")
 
     def num(field: str, minimum: int | None = None) -> int | None:
         return integer(row[field], field, minimum=minimum) if row[field] else None
@@ -325,6 +344,16 @@ def parse_row(row: dict[str, str], path: Path, identifiers: dict[str, str]) -> C
     )
 
 
+def parse_row(
+    row: dict[str, str], path: Path, identifiers: dict[str, str], *, line: int | None = None
+) -> ContextRow:
+    try:
+        return _parse_fields(row, identifiers)
+    except ValueError as error:
+        location = path if line is None else f"{path}:{line}"
+        raise ValueError(f"{location}: {error}") from error
+
+
 def read_context(path: Path, focals: dict[str, str] | None = None) -> list[ContextRow]:
     return read_versioned_context(path, focals)[1]
 
@@ -333,10 +362,16 @@ def read_versioned_context(
     path: Path, focals: dict[str, str] | None = None
 ) -> tuple[int, list[ContextRow]]:
     identifiers: dict[str, str] = {}
-    with open_table(path, COLUMNS, exact=True, alternate=CIRCULAR_COLUMNS) as (header, records):
-        rows = [parse_row(row, path, identifiers) for row in records]
+    with _open_numbered_table(path, COLUMNS, exact=True, alternate=CIRCULAR_COLUMNS) as (
+        header,
+        records,
+    ):
+        rows = [parse_row(row, path, identifiers, line=line) for line, row in records]
     identifiers.clear()
-    validate_context(rows, focals)
+    try:
+        validate_context(rows, focals)
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
     return (2 if header == CIRCULAR_COLUMNS else 1), rows
 
 

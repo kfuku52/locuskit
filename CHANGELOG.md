@@ -7,6 +7,8 @@ untagged development milestones, not published release artifacts. See the
 
 ## Unreleased
 
+- Reject v1 and v2 contexts that mix `annotation_missing` and `locus_missing`
+  for one species. Context parse errors now include the file and physical line.
 - Reject FractBias `--target-seqids`, `--query-seqids` and `selfcompare --seqids`
   lists containing only whitespace or commas. These could silently select all
   sequences. The `report` CLI now trims whitespace around reference names and

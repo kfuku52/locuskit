@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from locuskit.cli import main
-from locuskit.context import COLUMNS, read_context, validate_context
+from locuskit.context import COLUMNS, ContextRow, read_context, validate_context, write_context
 from locuskit.hits import groups_from_hits, groups_from_index, index_hits
 from locuskit.loci import Locus, read_focals, read_loci
 from locuskit.neighbors import extract
@@ -629,7 +629,7 @@ def test_context_checks_genomic_direction_and_locus_identity(tmp_path: Path, cap
         return main(["validate", "--in_file", str(output)])
 
     assert validate(focal, neighbor) == 2
-    assert "offsets contradict" in capsys.readouterr().err
+    assert capsys.readouterr().err.startswith(f"locuskit: {output}: a: offsets contradict")
     other = dict(focal, focal_id="b", start=21, end=25, observed_downstream=0)
     assert validate(focal, dict(neighbor, start=20, end=25), other) == 2
     assert "Conflicting coordinates" in capsys.readouterr().err
@@ -644,6 +644,21 @@ def test_context_checks_genomic_direction_and_locus_identity(tmp_path: Path, cap
     for status in ("annotation_missing", "locus_missing"):
         assert validate(focal, dict(neighbor, start=20, end=25), dict(missing, status=status)) == 2
         assert "missing" in capsys.readouterr().err
+
+
+def test_missing_focals_need_no_positioned_rows(tmp_path: Path) -> None:
+    focals = {"a": "A", "b": "A", "c": "B", "d": "B"}
+    rows = extract(focals, [Locus("A", "asm", "other", "ctg", 1, 2, "+")], 1)
+    assert [row.status for row in rows] == ["locus_missing"] * 2 + ["annotation_missing"] * 2
+    rows.extend(
+        [
+            ContextRow("focal", "old", "B", status="legacy_unknown"),
+            ContextRow("neighbor", "old", "B", offset=1, neighbor_id="next"),
+        ]
+    )
+    path = tmp_path / "context.tsv"
+    write_context(path, rows, [])
+    assert read_context(path, {**focals, "old": "B"}) == rows
 
 
 @pytest.mark.parametrize("strand", ["+", "-"])

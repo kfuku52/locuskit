@@ -191,12 +191,20 @@ every row.
 | group_id, group_size | Optional sequence similarity group and its unique gene count. |
 | evalue_cutoff, group_method | Optional cutoff and source. Methods are provided_groups, similarity_hits, diamond and legacy. |
 
-annotation_missing means the focal species had no rows in the supplied locus
-table. locus_missing means the species was represented but the focal ID was
-absent. orientation_unknown retains the known interval, with no signed ranks.
-legacy_unknown preserves old offsets and group memberships while leaving
-coordinates, window size and coverage blank. Missing context is unknown
-evidence for downstream callers.
+`annotation_missing` means the species had no rows in the supplied locus table.
+`locus_missing` means the species had rows but the focal ID was absent. In a
+v1 or v2 context, either status can repeat for a species. The two statuses
+can occur together only for different species.
+
+`orientation_unknown` retains the known interval, with no signed ranks.
+`legacy_unknown` makes no claim about annotation availability. It preserves
+old offsets and group memberships while leaving coordinates, window size and
+coverage blank. Missing context is unknown evidence for downstream callers.
+
+When reading a context TSV, `validate` and `export-legacy` report the input
+path and physical line for parse errors, counting blank lines even in gzip
+files. A conflict between the two missing statuses identifies the file,
+species and a focal gene for each status.
 
 ## Use existing GeneGalleon output
 

@@ -10,7 +10,7 @@ import pytest
 
 from locuskit import neighbors
 from locuskit.cli import main
-from locuskit.context import read_context, write_context
+from locuskit.context import CIRCULAR_COLUMNS, COLUMNS, ContextRow, read_context, write_context
 from locuskit.loci import read_focals
 from locuskit.tables import open_table, write_table
 
@@ -70,6 +70,54 @@ def test_open_table_leaves_consumer_errors_unchanged(tmp_path):
         with open_table(path, ("gene", "species")) as (_, rows):
             next(rows)
             raise ValueError("consumer error")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("schema_version", "1", "unsupported context schema version"),
+        ("focal_id", "bad id", "focal_id must be a nonempty identifier"),
+        ("window", "two", "window must be an integer"),
+        ("evalue_cutoff", "nan", "evalue_cutoff must be a finite nonnegative E-value"),
+        ("circular_length", "0", "circular_length must be at least 1"),
+    ],
+)
+def test_context_parse_error_after_blank_line(tmp_path, field, value, reason):
+    path = tmp_path / "context.tsv.gz"
+    row = {
+        "schema_version": "2",
+        "record_type": "focal",
+        "species_id": "A",
+        "status": "locus_missing",
+    }
+    with gzip.open(path, "wt", newline="") as stream:
+        writer = csv.DictWriter(stream, CIRCULAR_COLUMNS, delimiter="\t")
+        writer.writeheader()
+        writer.writerow(dict(row, focal_id="a"))
+        stream.write("\r\n")
+        writer.writerow({**row, "focal_id": "b", field: value})
+    with pytest.raises(ValueError) as error:
+        read_context(path)
+    assert str(error.value).startswith(f"{path}:4: {reason}")
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_conflicting_missing_statuses_preserve_export(tmp_path, capsys, extended):
+    path = tmp_path / ("v2.tsv.gz" if extended else "v1.tsv")
+    columns = CIRCULAR_COLUMNS if extended else COLUMNS
+    output = tmp_path / "legacy.tsv"
+    output.write_bytes(b"previous export")
+    absent = ContextRow("focal", "gene_a", "alpha", window=1, status="annotation_missing")
+    missing = ContextRow("focal", "gene_b", "alpha", window=1, status="locus_missing")
+    for rows in ([absent, missing], [missing, absent]):
+        write_table(path, columns, [r.cells(extended) for r in rows], [])
+        for command in (["validate"], ["export-legacy", "--out_file", str(output)]):
+            assert main([*command, "--in_file", str(path)]) == 2
+            assert capsys.readouterr().err == (
+                f"locuskit: {path}: Species 'alpha' cannot have both annotation_missing "
+                "(focal 'gene_a') and locus_missing (focal 'gene_b')\n"
+            )
+        assert output.read_bytes() == b"previous export"
 
 
 @pytest.mark.parametrize(
