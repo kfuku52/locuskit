@@ -1353,7 +1353,7 @@ wheels = [
 
 [[package]]
 name = "locuskit"
-version = "0.2.0.dev16"
+version = "0.2.0.dev17"
 source = { editable = "." }
 
 [package.optional-dependencies]
