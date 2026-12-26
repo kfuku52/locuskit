@@ -4,16 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kffractbias"
-version = "0.2.0.dev15"
+version = "0.2.0.dev16"
 description = "Compatibility metadata for consumers of the FractBias module in LOCUSKIT"
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = ["locuskit==0.2.0.dev15"]
+dependencies = ["locuskit==0.2.0.dev16"]
 
 [project.optional-dependencies]
-plot = ["locuskit[plot]==0.2.0.dev15"]
-compare = ["locuskit[compare]==0.2.0.dev15"]
-all = ["locuskit[all]==0.2.0.dev15"]
+plot = ["locuskit[plot]==0.2.0.dev16"]
+compare = ["locuskit[compare]==0.2.0.dev16"]
+all = ["locuskit[all]==0.2.0.dev16"]
 
 [tool.setuptools]
 packages = []

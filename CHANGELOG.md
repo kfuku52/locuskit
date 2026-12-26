@@ -19,6 +19,7 @@ untagged development milestones, not published release artifacts. See the
 - Add a README banner, a synthetic neighborhood
   [quick start](README.md#try-a-gene-neighborhood) and separate
   [citations](CITATION.cff) for LOCUSKIT and the original FractBias paper.
+- Add a square project logo for software listings.
 
 ### FractBias input changes
 
