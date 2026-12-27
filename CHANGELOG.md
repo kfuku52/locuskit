@@ -195,6 +195,8 @@ untagged development milestones, not published release artifacts. See the
   so `--queries` cannot exceed `--genes`.
 - Address reported advisories with the earlier development and integration
   lock update to pypdf 6.19.0 and urllib3 2.8.0 without weakening audit checks.
+- Add a linked GitHub Actions test status badge for `main` to the README.
+- Update the locked pypdf version from 6.21.4 to 7.2.0 (PR #6).
 
 ## 0.2.0.dev10 - 2026-11-02
 

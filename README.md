@@ -1,5 +1,7 @@
 ![LOCUSKIT. Genomic neighborhoods and synteny analysis. On each genome track, introns connect exons across adjacent letters. Synteny ribbons join the tracks.](docs/assets/locuskit-banner.png)
 
+[![Tests](https://github.com/kfuku52/locuskit/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kfuku52/locuskit/actions/workflows/tests.yml)
+
 LOCUSKIT extracts genomic loci and strand-aware gene neighborhoods, converts
 GeneGalleon tree-plot synteny tables, and runs FractBias analyses of gene
 retention and fractionation after genome duplication.
