@@ -12,6 +12,9 @@ import locuskit
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+SHIM = tomllib.loads((ROOT / "compat/kffractbias/pyproject.toml").read_text(encoding="utf-8"))[
+    "project"
+]
 
 
 def _declared_version(path: Path) -> str:
@@ -43,13 +46,16 @@ def test_locuskit_provides_both_console_scripts() -> None:
 
 
 def test_compatibility_metadata_tracks_locuskit() -> None:
-    shim = tomllib.loads((ROOT / "compat/kffractbias/pyproject.toml").read_text())["project"]
-    version = PROJECT["version"]
-    assert shim["version"] == version
-    assert shim["dependencies"] == [f"locuskit=={version}"]
-    for extra, requirements in shim["optional-dependencies"].items():
-        assert extra in PROJECT["optional-dependencies"]
-        assert requirements == [f"locuskit[{extra}]=={version}"]
+    assert SHIM["version"] == PROJECT["version"]
+    assert SHIM["dependencies"] == [f"locuskit=={PROJECT['version']}"]
+
+
+def test_compatibility_extras_pin_locuskit_version() -> None:
+    extras = SHIM["optional-dependencies"]
+    assert extras.keys() <= PROJECT["optional-dependencies"].keys()
+    assert extras == {
+        extra: [f"locuskit[{extra}]=={PROJECT['version']}"] for extra in ("plot", "compare", "all")
+    }
 
 
 @pytest.mark.parametrize("flags", [("-O",), ()], ids=["-O", "PYTHONOPTIMIZE"])

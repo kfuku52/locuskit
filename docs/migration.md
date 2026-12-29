@@ -33,6 +33,7 @@ for what the fingerprint covers and why an installed wheel's Git fields are null
 
 | Older behavior or assumption | Current behavior and migration |
 | --- | --- |
+| FractBias result tables always end in `.tsv` | Plain output remains the default. With [`--gzip`](fractbias.md#outputs), verify the stored bytes against `output_sha256` before reading `.tsv.gz` as gzip text. |
 | Python 3.9+ in the old metadata | Use Python 3.11+ on Linux/macOS with a local POSIX output filesystem. |
 | JCVI and matplotlib installed as base dependencies | Select plot or compare/all extras as described in the [README](../README.md). Base calculate needs `--no-plot`. |
 | The same gene IDs used in two genomes | Pairwise IDs must be disjoint. Prefix IDs consistently in each genome's FASTA/GFF/BED/anchors; do not rename only one file. |

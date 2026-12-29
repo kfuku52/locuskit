@@ -123,6 +123,38 @@ def test_long_gzip_snapshots_keep_distinct_sources_and_hashes(tmp_path):
         }
 
 
+def test_gzip_requires_matching_preflight_for_supplied_run(tmp_path):
+    config = replace(calculation(tmp_path, "demo"), gzip=True)
+    with analysis_run(config.output_dir, config.prefix, {}) as run:
+        untracked = config.output_dir / "demo.genes.tsv.gz"
+        untracked.write_bytes(b"other writer")
+        with pytest.raises(RuntimeError, match="output paths"):
+            calculate_fractionation_bias(config, run=run)
+    assert untracked.read_bytes() == b"other writer"
+
+
+def test_gzip_rerun_rolls_back_tables_if_summary_install_fails(tmp_path, monkeypatch):
+    config = replace(calculation(tmp_path, "demo"), gzip=True)
+    first = calculate_fractionation_bias(config)
+    assert first.gene_rows[0]["retained"] == 1
+    assert first.window_rows[0]["retention_percent"] == "100"
+    output = config.output_dir
+    previous = {p: p.read_bytes() for p in output.glob("demo.*")}
+    rename = os.replace
+
+    def fail_summary(source, destination):
+        if destination == first.summary_path and source.name == first.summary_path.name:
+            assert gzip.decompress(first.windows_path.read_bytes()).count(b"\n") == 1
+            raise OSError("summary install failed")
+        rename(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_summary)
+    with pytest.raises(OSError, match="summary install failed"):
+        calculate_fractionation_bias(replace(config, window_size=2, collect_rows=False))
+    assert {p: p.read_bytes() for p in output.glob("demo.*")} == previous
+    assert not list(output.glob(".demo.staging-*"))
+
+
 def test_long_font_and_short_input_snapshots(tmp_path):
     font = tmp_path / (stem_at_limit(tmp_path, ".ttf", "λ") + ".ttf")
     font.write_bytes(b"font fixture")

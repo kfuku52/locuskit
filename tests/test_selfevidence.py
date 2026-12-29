@@ -4,28 +4,32 @@ from collections import Counter
 
 import pytest
 
-from kffractbias.io import Gene, sha256_file
+from kffractbias.io import Gene, open_text, sha256_file
 from kffractbias.selfevidence import write_self_evidence
 from kffractbias.selfscan import write_blocks
 
 
-def evidence(tmp_path, blocks, genes):
+def evidence(tmp_path, blocks, genes, *, gzip=False):
     write_blocks(tmp_path / "self.self.anchors", blocks, genes)
     write_blocks(tmp_path / "self.self.lifted.anchors", blocks, genes)
-    paths = write_self_evidence(blocks, genes, tmp_path)
-    with paths["depth"].open() as handle:
+    paths = write_self_evidence(blocks, genes, tmp_path, gzip=gzip)
+    with open_text(paths["depth"]) as handle:
         depth = list(csv.DictReader(handle, delimiter="\t"))
-    with paths["blocks"].open() as handle:
+    with open_text(paths["blocks"]) as handle:
         block_rows = list(csv.DictReader(handle, delimiter="\t"))
     return paths, depth, block_rows, json.loads(paths["summary"].read_text())
 
 
-def test_raw_depth_coverage_zero_rows_and_hashes(tmp_path):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_raw_depth_coverage_zero_rows_and_hashes(tmp_path, compressed):
     genes = tuple(
         Gene(chrom, i * 10, i * 10 + 5, f"{chrom}{i}") for chrom in "ABC" for i in range(5)
     )
     blocks = [[(0, 5, 100), (2, 7, 90)], [(1, 11, 100), (3, 13, 80)]]
-    paths, depth, rows, summary = evidence(tmp_path, blocks, genes)
+    paths, depth, rows, summary = evidence(tmp_path, blocks, genes, gzip=compressed)
+    suffix = ".tsv.gz" if compressed else ".tsv"
+    for key in ("blocks", "depth"):
+        assert paths[key].name == summary["outputs"][key] == f"self.self.raw.{key}{suffix}"
     assert [int(row["block_arm_depth"]) for row in depth[:5]] == [1, 2, 2, 1, 0]
     assert [int(row["num_anchor_partners"]) for row in depth[:5]] == [1, 1, 1, 1, 0]
     assert int(depth[2]["num_partner_chromosomes"]) == 2

@@ -18,6 +18,7 @@ from .io import (
     validate_disjoint_identifiers,
     write_bed,
 )
+from .selfevidence import self_evidence_paths
 
 
 @dataclass(frozen=True)
@@ -363,6 +364,7 @@ def run_self_synteny(
     before_alignment: Callable[[PreparedGenome, PreparedGenome], None] | None = None,
     blast_task: str = "blastn",
     screening: str = "quota",
+    gzip: bool = False,
 ) -> SelfSyntenyRun:
     """Run JCVI alignment with chromosome-aware self chaining and shared-axis quota."""
     if screening not in {"quota", "none"}:
@@ -431,6 +433,7 @@ def run_self_synteny(
         f"--diagonal-bound={intrachromosomal_diagonal_bound}",
         f"--screening={screening}",
         *((f"--depth={depth}",) if depth is not None else ()),
+        *(("--gzip",) if gzip else ()),
     )
     _run_checked(
         scan_command, cwd=work_dir, description="Chromosome-aware JCVI self scan and QUOTA-ALIGN"
@@ -440,16 +443,7 @@ def run_self_synteny(
             f"JCVI did not create the expected self quota-filtered anchors file: {anchors_path}"
         )
     commands = [*blast_commands, alignment_command, scan_command]
-    prequota_outputs = {
-        key: work_dir / filename
-        for key, filename in {
-            "scan_anchors": "self.self.anchors",
-            "lifted_anchors": "self.self.lifted.anchors",
-            "blocks": "self.self.raw.blocks.tsv",
-            "depth": "self.self.raw.depth.tsv",
-            "summary": "self.self.raw.summary.json",
-        }.items()
-    }
+    prequota_outputs = self_evidence_paths(work_dir, gzip=gzip)
     for path in prequota_outputs.values():
         if not path.is_file() or path.stat().st_size == 0:
             raise RuntimeError(f"Self scan did not create its required prequota evidence: {path}")

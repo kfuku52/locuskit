@@ -13,6 +13,8 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar
 
+from locuskit.tables import open_output
+
 from . import __version__
 from .io import (
     Gene,
@@ -53,6 +55,7 @@ class AnalysisConfig:
     metadata: dict[str, Any] = field(default_factory=dict)
     additional_inputs: dict[str, Path] = field(default_factory=dict)
     max_output_rows: int | None = None
+    gzip: bool = False
 
 
 @dataclass(frozen=True)
@@ -74,11 +77,13 @@ def _write_rows(
 ) -> tuple[Row, ...]:
     collected: list[Row] = []
     values = itemgetter(*fieldnames)
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    single_column = len(fieldnames) == 1  # itemgetter returns a scalar for one field.
+    with open_output(path) as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(fieldnames)
         for row in rows:
-            writer.writerow(values(row))
+            fields = values(row)
+            writer.writerow((fields,) if single_column else fields)
             if collect:
                 collected.append(row)
     return tuple(collected)
@@ -257,14 +262,18 @@ def calculate_fractionation_bias(
 ) -> AnalysisResult:
     _validate_config(config)
     inputs = _input_paths(config)
-    outputs = output_paths(config.output_dir, config.prefix)
+    outputs = output_paths(config.output_dir, config.prefix, gzip=config.gzip)
     validate_separation(inputs, outputs)
     if run is None:
         with analysis_run(
-            config.output_dir, config.prefix, inputs, keep_failed_work=config.keep_failed_work
+            config.output_dir,
+            config.prefix,
+            inputs,
+            keep_failed_work=config.keep_failed_work,
+            gzip=config.gzip,
         ) as owned_run:
             return calculate_fractionation_bias(config, run=owned_run)
-    run.require_active(config.output_dir, config.prefix)
+    run.require_active(config.output_dir, config.prefix, result_paths=outputs)
     inputs = run.capture_inputs(inputs)
     if config.make_plot:
         from .plotting import preflight_plot

@@ -29,6 +29,23 @@ def selfcompare_args(paths, output):
     ]
 
 
+@pytest.mark.parametrize("command", [compare_args, selfcompare_args])
+def test_gzip_checks_result_paths_before_alignment(tmp_path, command, monkeypatch, capsys):
+    def unexpected(*args, **kwargs):
+        pytest.fail("alignment must not start")
+
+    monkeypatch.setattr("kffractbias.jcvi.preflight_tools", unexpected)
+    paths = compare_inputs(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    prefix = "demo" if command is compare_args else "kffractbias"
+    collision = out / f"{prefix}.windows.tsv.gz"
+    collision.hardlink_to(paths["target_cds"])
+    assert main([*command(paths, out), "--gzip"]) == 2
+    assert "output 'windows' refer to the same path" in capsys.readouterr().err
+    assert list(out.iterdir()) == [collision]
+
+
 @pytest.mark.parametrize(
     "option,value,error",
     [

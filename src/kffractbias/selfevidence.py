@@ -8,21 +8,28 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .io import Gene, sha256_file
+from locuskit.tables import open_output
+
+from .io import Gene, sha256_file, tsv_suffix
 
 Point = tuple[int, int, int]
 
 
-def write_self_evidence(
-    blocks: list[list[Point]], genes: tuple[Gene, ...], directory: Path
-) -> dict[str, Path]:
-    paths = {
+def self_evidence_paths(directory: Path, *, gzip: bool = False) -> dict[str, Path]:
+    suffix = tsv_suffix(gzip)
+    return {
         "scan_anchors": directory / "self.self.anchors",
         "lifted_anchors": directory / "self.self.lifted.anchors",
-        "blocks": directory / "self.self.raw.blocks.tsv",
-        "depth": directory / "self.self.raw.depth.tsv",
+        "blocks": directory / f"self.self.raw.blocks{suffix}",
+        "depth": directory / f"self.self.raw.depth{suffix}",
         "summary": directory / "self.self.raw.summary.json",
     }
+
+
+def write_self_evidence(
+    blocks: list[list[Point]], genes: tuple[Gene, ...], directory: Path, *, gzip: bool = False
+) -> dict[str, Path]:
+    paths = self_evidence_paths(directory, gzip=gzip)
     local_ranks: dict[int, int] = {}
     chromosome_counts: Counter[str] = Counter()
     for index, gene in enumerate(genes):
@@ -87,7 +94,7 @@ def write_self_evidence(
             "span_genes",
         )
     ]
-    with paths["blocks"].open("w", encoding="utf-8", newline="") as handle:
+    with open_output(paths["blocks"]) as handle:
         writer = csv.DictWriter(
             handle, fieldnames=block_columns, delimiter="\t", lineterminator="\n"
         )
@@ -106,7 +113,7 @@ def write_self_evidence(
     active_partners: Counter[str] = Counter()
     active_depth = covered_count = 0
     distribution: Counter[int] = Counter()
-    with paths["depth"].open("w", encoding="utf-8", newline="") as handle:
+    with open_output(paths["depth"]) as handle:
         writer = csv.DictWriter(
             handle, fieldnames=depth_columns, delimiter="\t", lineterminator="\n"
         )

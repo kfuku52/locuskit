@@ -16,6 +16,7 @@ from kffractbias.io import (
     read_jcvi_pairs,
     read_synmap_pairs,
     sha256_file,
+    write_bed,
 )
 from kffractbias.jcvi import prepare_genome
 
@@ -23,6 +24,16 @@ from kffractbias.jcvi import prepare_genome
 def write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_write_bed_gzip_round_trip(tmp_path):
+    genes = (Gene("chr1", 0, 3, "gα", "-"), Gene("chr2", 5, 10, "g2"))
+    plain = tmp_path / "genes.bed"
+    compressed = tmp_path / "genes.bed.gz"
+    write_bed(genes, plain)
+    write_bed(iter(genes), str(compressed))
+    assert gzip.decompress(compressed.read_bytes()) == plain.read_bytes()
+    assert read_bed(compressed) == genes
 
 
 def test_sha256_file_hashes_exact_raw_bytes_through_symlink(tmp_path):

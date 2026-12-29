@@ -77,6 +77,12 @@ All species share one callable mask. Complete windows never cross reference sequ
 
 Outputs are `<prefix>.loci.tsv`, `.report_windows.tsv`, `.report.json`, `.normalised.{pdf,png,svg}`, `.raw.{pdf,png,svg}`, and `.profiles_all.pdf`. Tables include explicit status, shared callable counts, copy values and segment IDs. JSON records source/input/output hashes, settings and coverage audits. `--no-plot` skips figures. Publication uses per-prefix locking, input snapshots and rollback.
 
+In either scope, `report --gzip` writes `<prefix>.loci.tsv.gz` and
+`<prefix>.report_windows.tsv.gz`. The report JSON then lists the published
+paths under `outputs` and hashes the compressed files. For the example above,
+use `gzip.open("report/comparison.loci.tsv.gz", "rt", encoding="utf-8", newline="")`
+after importing `gzip`.
+
 With identical inputs, settings and rendering environment, reruns should give
 the same SHA-256 hashes for the normalised and raw PDF, PNG and SVG files.
 PDF and SVG omit timestamps. SVG uses a fixed salt for element IDs unless

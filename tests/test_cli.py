@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from documentation import MINIMAL_TUTORIAL, ROOT, example_arguments
+from documentation import MINIMAL_TUTORIAL, ROOT, cli_commands, example_arguments
 
 from kffractbias.cli import build_parser, main
 from kffractbias.comparison import comparison_report
@@ -108,6 +108,42 @@ def test_calculate_displays_result_paths(tmp_path, encoding):
         path = output / f"minimal.{key}.tsv"
         assert summary["outputs"][key] == str(path)
         assert summary["output_sha256"][key] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_gzip_calculate_matches_plain_bytes_across_both_commands(tmp_path, capsys):
+    args = example_arguments(MINIMAL_TUTORIAL, "calculate")
+    args[args.index("--output-dir") + 1] = str(tmp_path)
+    assert main(args) == 0
+    capsys.readouterr()
+    plain = json.loads((tmp_path / "minimal.summary.json").read_text())
+    (example,) = (
+        cmd.argv
+        for cmd in cli_commands(ROOT / "README.md", "locuskit")
+        if cmd.argv[:2] == ("fractbias", "calculate")
+    )
+    work = tmp_path / "example"
+    documented = [arg.replace("$work", str(work)) for arg in example]
+    args[args.index("--prefix") + 1] = "compat"
+    hashes = []
+    for entry, command, directory, prefix in [
+        (main, [*args, "--gzip"], tmp_path, "compat"),
+        (locuskit_main, documented, work, "minimal"),
+    ]:
+        assert entry(command) == 0
+        stdout = capsys.readouterr().out
+        summary = json.loads((directory / f"{prefix}.summary.json").read_text())
+        assert summary["counts"] == plain["counts"]
+        for key in ("genes", "windows"):
+            path = directory.resolve() / f"{prefix}.{key}.tsv.gz"
+            assert not path.with_suffix("").exists()
+            assert f"{key}\t{path}\n" in stdout
+            assert summary["outputs"][key] == str(path)
+            data = path.read_bytes()
+            assert gzip.decompress(data) == Path(plain["outputs"][key]).read_bytes()
+            assert summary["output_sha256"][key] == hashlib.sha256(data).hexdigest()
+            assert data[4:8] == bytes(4)  # No creation time in the gzip header.
+        hashes.append(summary["output_sha256"])
+    assert hashes[0] == hashes[1]
 
 
 def test_calculate_reuses_self_anchors_without_alignment(tmp_path, capsys):

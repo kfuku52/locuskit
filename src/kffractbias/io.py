@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import TextIO
 from urllib.parse import unquote
 
+from locuskit.tables import open_output
+
 
 @dataclass(frozen=True)
 class Gene:
@@ -87,6 +89,10 @@ ATTRIBUTE_PRIORITY = (
     "Parent",
     "coge_fid",
 )
+
+
+def tsv_suffix(compressed: bool) -> str:
+    return ".tsv.gz" if compressed else ".tsv"
 
 
 @contextmanager
@@ -678,7 +684,7 @@ def map_annotation(
 
 
 def write_bed(genes: Iterable[Gene], path: str | Path) -> None:
-    with Path(path).open("w", encoding="utf-8", newline="") as handle:
+    with open_output(Path(path)) as handle:
         handle.writelines(
             f"{gene.seqid}\t{gene.start}\t{gene.end}\t{gene.gene_id}\t0\t{gene.strand}\n"
             for gene in genes

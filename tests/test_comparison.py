@@ -1,5 +1,6 @@
 import csv
 import gzip
+import hashlib
 import json
 import os
 import sys
@@ -17,6 +18,7 @@ from kffractbias.comparison import (
     read_manifest,
     table,
 )
+from locuskit.cli import main as locuskit_main
 
 
 def fixture(tmp_path: Path, name="first", missing=False):
@@ -566,6 +568,31 @@ def test_report_cli_and_hashed_tables(tmp_path):
     assert summary["common_callable_loci"] == 12
     assert set(summary["output_sha256"]) == {"loci", "windows"}
     assert len(summary["inputs"]) == 5
+
+
+@pytest.mark.parametrize(
+    "scope, entry, command, schema",
+    [("shared", main, [], 1), ("pairwise", locuskit_main, ["fractbias"], 2)],
+)
+def test_gzip_report_matches_plain_tables_and_hashes(tmp_path, scope, entry, command, schema):
+    path = manifest(tmp_path, [fixture(tmp_path)])
+    plain = tmp_path / "plain"
+    out = tmp_path / "compressed"
+    comparison_report(path, plain, comparison_scope=scope, window_size=3, minimum_anchors=2, trim=0)
+    args = [*command, "report", "--manifest", str(path), "--output-dir", str(out)]
+    args.extend(["--comparison-scope", scope, "--window-size", "3", "--minimum-anchors", "2"])
+    assert entry([*args, "--trim", "0", "--gzip", "--no-plot"]) == 0
+    summary = json.loads((out / "comparison.report.json").read_text())
+    assert summary["schema_version"] == schema
+    assert set(summary["output_sha256"]) == {"loci", "windows"}
+    for key, stem in (("loci", "loci"), ("windows", "report_windows")):
+        compressed = out.resolve() / f"comparison.{stem}.tsv.gz"
+        assert not compressed.with_suffix("").exists()
+        assert summary["outputs"][key] == str(compressed)
+        data = compressed.read_bytes()
+        assert hashlib.sha256(data).hexdigest() == summary["output_sha256"][key]
+        assert gzip.decompress(data) == (plain / f"comparison.{stem}.tsv").read_bytes()
+        assert len(table(compressed, {"analysis_id"})) == (12 if key == "loci" else 8)
 
 
 def test_report_checks_plot_dependency_before_building_loci(tmp_path, monkeypatch, capsys):

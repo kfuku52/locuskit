@@ -1,9 +1,16 @@
+import gzip
+import hashlib
+import json
 import os
 from pathlib import Path
 
 import pytest
+from documentation import ANNOTATION_TUTORIAL, example_arguments, generate_annotation_inputs
+from test_run import compare_args, compare_inputs
+from test_selfscan import alignment
 
-from kffractbias.jcvi import _aligner_version, run_pairwise_synteny, run_self_synteny
+from kffractbias.cli import main
+from kffractbias.jcvi import _aligner_version, _run_checked, run_pairwise_synteny, run_self_synteny
 
 
 @pytest.fixture(autouse=True)
@@ -62,6 +69,52 @@ def test_run_pairwise_synteny_rejects_overlapping_ids_before_external_command(
             cscore=0.7,
             aligner="last",
         )
+
+
+def test_gzip_compare_keeps_jcvi_files_plain(tmp_path, monkeypatch):
+    def align(command, *, cwd, description):
+        assert "--gzip" not in command
+        assert (cwd / "target.bed").read_text() == "chr1\t0\t3\tt1\t0\t+\n"
+        assert (cwd / "query.cds").read_text() == ">q1\nATG\n"
+        write(cwd / "target.query.lifted.1x1.anchors", "t1\tq1\t10\n")
+
+    monkeypatch.setattr("kffractbias.jcvi._run_checked", align)
+    out = tmp_path / "out"
+    assert main([*compare_args(compare_inputs(tmp_path), out), "--gzip"]) == 0
+    assert gzip.decompress((out / "demo.genes.tsv.gz").read_bytes()).endswith(b"\t1\tq1\n")
+    assert gzip.decompress((out / "demo.windows.tsv.gz").read_bytes()).count(b"\n") == 1
+    assert not list((out / "demo.synteny").glob("*.gz"))
+
+
+def test_gzip_selfcompare_audits_and_published_hashes(tmp_path, monkeypatch):
+    pytest.importorskip("jcvi")
+    generate_annotation_inputs(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    pairs = [(f"query1_{i}", f"query2_{i}") for i in range(1, 9)]
+
+    def run(command, *, cwd, description):
+        if command[3] == "align":
+            assert "--gzip" not in command
+            hits = alignment(cwd / "self.self.last.P98L0.inverse", pairs)
+            alignment(cwd / (hits.name + ".filtered"), pairs)
+        else:
+            _run_checked(command, cwd=cwd, description=description)
+
+    monkeypatch.setattr("kffractbias.jcvi._run_checked", run)
+    assert main([*example_arguments(ANNOTATION_TUTORIAL, "selfcompare"), "--gzip"]) == 0
+    summary = json.loads((tmp_path / "annotation-results/self.summary.json").read_text())
+    assert summary["counts"]["synteny_pair_count"] == 8
+    assert Path(summary["outputs"]["genes"]).name == "self.genes.tsv.gz"
+    evidence = summary["metadata"]["synteny_generation"]["prequota_evidence"]
+    audit = json.loads(Path(evidence["outputs"]["summary"]).read_text())
+    for key, count in [("blocks", 1), ("depth", 16)]:
+        path = Path(evidence["outputs"][key])
+        assert path.name == audit["outputs"][key] == f"self.self.raw.{key}.tsv.gz"
+        data = path.read_bytes()
+        assert gzip.decompress(data).count(b"\n") == count + 1
+        digest = hashlib.sha256(data).hexdigest()
+        assert evidence["output_sha256"][key] == audit["output_sha256"][key] == digest
+    assert Path(evidence["outputs"]["lifted_anchors"]).read_text().startswith("###\n")
 
 
 def test_run_self_synteny_uses_native_self_mode_and_symmetric_quota(tmp_path, monkeypatch):

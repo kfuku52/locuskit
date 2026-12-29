@@ -135,6 +135,7 @@ def scan_self(
     depth: int | None,
     screening: str = "quota",
     allow_empty: bool = False,
+    gzip: bool = False,
 ) -> None:
     from jcvi.compara.synteny import synteny_liftover, synteny_scan
 
@@ -172,7 +173,7 @@ def scan_self(
 
     lifted = output.parent / "self.self.lifted.anchors"
     write_blocks(lifted, blocks, genes)
-    write_self_evidence(blocks, genes, output.parent)
+    write_self_evidence(blocks, genes, output.parent, gzip=gzip)
     if screening == "none":
         if output != lifted:
             write_blocks(output, blocks, genes)
@@ -202,6 +203,7 @@ def main() -> None:
     scan.add_argument("--depth", type=int)
     scan.add_argument("--screening", choices=("quota", "none"), default="quota")
     scan.add_argument("--allow-empty", action="store_true")
+    scan.add_argument("--gzip", action="store_true", help="Compress block and depth TSVs")
     args = parser.parse_args()
     if args.command == "align":
         align_self(args.aligner, args.cpus, args.cscore, args.self_hit_percent, args.sequence_type)
@@ -215,6 +217,7 @@ def main() -> None:
         depth=args.depth,
         screening=args.screening,
         allow_empty=args.allow_empty,
+        gzip=args.gzip,
     )
 
 

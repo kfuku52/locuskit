@@ -62,6 +62,17 @@ In `$work/family.context.tsv` it is upstream (`offset=-1`) because
 analysis. The synthetic example shows sliding-window retention on two query
 chromosomes. [Reproduce the retention and comparison plots](examples/plots/README.md).
 
+Add `--gzip` to `calculate`, `compare`, `selfcompare` or `report` to write
+[`.tsv.gz` results](docs/fractbias.md#outputs). Both commands write plain
+TSVs by default. Try the bundled data without plotting dependencies.
+
+```bash
+work=$(mktemp -d)
+locuskit fractbias calculate --synteny examples/minimal/pairs.anchors \
+  --target-bed examples/minimal/target.bed --query-bed examples/minimal/query.bed \
+  --window-size 2 --output-dir "$work" --prefix minimal --gzip --no-plot
+```
+
 ![Sliding-window retention profiles for two synthetic query chromosomes](examples/plots/retention.png)
 
 ## Cite and contribute

@@ -6,6 +6,12 @@ ignored in BED and synteny input. See [calculation rules](methods.md) for the
 meaning of retention and the [minimal example](../examples/minimal/README.md)
 for a complete runnable dataset.
 
+Result TSVs are plain by default. With `--gzip`, append `.gz` to the TSV
+filenames below, including the self-comparison audits. Decompression restores
+the same UTF-8 bytes, column order and precision. Summary paths refer to the
+files on disk and `output_sha256` hashes their compressed bytes. The Python
+`write_bed` function also compresses output paths ending in `.gz`.
+
 Gene identifiers in FASTA, mapped annotation attributes (after decoding), and
 BED must not start with `#` or contain whitespace, control characters, `;`, or
 `||`. This keeps comment detection and semicolon-separated `query_genes`

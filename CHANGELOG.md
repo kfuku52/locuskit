@@ -47,6 +47,9 @@ untagged development milestones, not published release artifacts. See the
 
 ### Output safety and reruns
 
+- In `0.2.0.dev20`, add `--gzip` to FractBias `calculate`, `compare`,
+  `selfcompare` and `report` for reproducible `.tsv.gz` results. Plain TSV
+  remains the default. The Python BED writer also honors `.gz` paths.
 - Lock the output prefix throughout FractBias comparisons. Use private
   input snapshots and work directories. Replace synteny work and results
   together with [rollback on ordinary failures](docs/formats.md#publication).

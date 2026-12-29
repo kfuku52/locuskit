@@ -18,7 +18,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from .io import resolve_input_file, sha256_file
+from .io import resolve_input_file, sha256_file, tsv_suffix
 
 
 def validate_prefix(prefix: str) -> None:
@@ -31,12 +31,13 @@ def validate_prefix(prefix: str) -> None:
         raise ValueError("prefix must be a non-empty filename component")
 
 
-def output_paths(output_dir: Path, prefix: str) -> dict[str, Path]:
+def output_paths(output_dir: Path, prefix: str, *, gzip: bool = False) -> dict[str, Path]:
     validate_prefix(prefix)
     directory = output_dir.resolve()
+    suffix = tsv_suffix(gzip)
     return {
-        "genes": directory / f"{prefix}.genes.tsv",
-        "windows": directory / f"{prefix}.windows.tsv",
+        "genes": directory / f"{prefix}.genes{suffix}",
+        "windows": directory / f"{prefix}.windows{suffix}",
         "summary": directory / f"{prefix}.summary.json",
         "plot_pdf": directory / f"{prefix}.plot.pdf",
         "plot_png": directory / f"{prefix}.plot.png",
@@ -324,7 +325,9 @@ class RunContext:
         finally:
             self.timings[name] = self.timings.get(name, 0.0) + time.perf_counter() - start
 
-    def require_active(self, output_dir: Path, prefix: str) -> None:
+    def require_active(
+        self, output_dir: Path, prefix: str, *, result_paths: Mapping[str, Path] | None = None
+    ) -> None:
         if (
             not self._active
             or self._committed
@@ -332,6 +335,10 @@ class RunContext:
             or self.prefix != prefix
         ):
             raise RuntimeError("Analysis must use its active, matching run context")
+        if result_paths is not None and any(
+            path not in self._destinations for key, path in result_paths.items() if key != "lock"
+        ):
+            raise RuntimeError("Analysis output paths do not match the active run's preflight")
 
     def commit(self, staged: dict[Path, Path | None]) -> None:
         self.require_active(self.output_dir, self.prefix)
@@ -365,8 +372,9 @@ def analysis_run(
     force: bool = False,
     keep_failed_work: bool = False,
     result_paths: Mapping[str, Path] | None = None,
+    gzip: bool = False,
 ) -> Iterator[RunContext]:
-    outputs = output_paths(output_dir, prefix)
+    outputs = output_paths(output_dir, prefix, gzip=gzip)
     output_dir = outputs["genes"].parent
     if result_paths is not None:
         outputs = {**result_paths, "lock": outputs["lock"]}

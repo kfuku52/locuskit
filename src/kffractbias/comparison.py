@@ -17,8 +17,10 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
+from locuskit.tables import open_output
+
 from . import __version__
-from .io import Gene, natural_key, open_text, read_bed, resolve_input_file, sha256_file
+from .io import Gene, natural_key, open_text, read_bed, resolve_input_file, sha256_file, tsv_suffix
 from .provenance import source_metadata
 from .run import analysis_run, validate_prefix
 
@@ -509,7 +511,7 @@ def write_rows(path: Path, rows: Iterable[dict[str, Any]], fields: list[str] | N
             raise ValueError("No rows to write")
         fields = list(first)
         rows = chain((first,), iterator)
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    with open_output(path) as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         for row in rows:
@@ -651,6 +653,7 @@ def comparison_report(
     target_seqids: tuple[str, ...] = (),
     plot_config: dict[str, Any] | None = None,
     plot_config_file: Path | None = None,
+    gzip: bool = False,
 ) -> dict[str, Any]:
     if comparison_scope not in {"shared", "pairwise"}:
         raise ValueError("comparison_scope must be shared or pairwise")
@@ -698,12 +701,10 @@ def comparison_report(
     if plot_config_file is not None or "font_files" in config:
         config["font_files"] = [str(path) for path in font_sources.values()]
     validate_prefix(prefix)
+    suffix = tsv_suffix(gzip)
     outputs = {
-        key: output_dir.resolve() / f"{prefix}.{suffix}"
-        for key, suffix in [
-            ("loci", "loci.tsv"),
-            ("windows", "report_windows.tsv"),
-        ]
+        "loci": output_dir.resolve() / f"{prefix}.loci{suffix}",
+        "windows": output_dir.resolve() / f"{prefix}.report_windows{suffix}",
     }
     for kind in ["normalised", "raw"]:
         for ext in ["pdf", "png", "svg"]:
@@ -785,6 +786,11 @@ def comparison_report(
             for key in list(outputs):
                 if key not in {"loci", "windows", "summary"}:
                     commit_paths[outputs[key]] = None
+        output_hashes = {
+            key: sha256_file(staged)
+            for key, path in outputs.items()
+            if (staged := commit_paths[path]) is not None and key != "summary"
+        }
         summary = {
             "schema_version": 1 if comparison_scope == "shared" else 2,
             "program": "kfFractBias",
@@ -816,12 +822,10 @@ def comparison_report(
             "reference_loci": len(profiles[0]),
             "interpretation": "Exploratory syntelog detection conditional on annotation, alignments and local assignments; not validated ancestral gene loss.",
             "plot": plot,
-            "output_sha256": {
-                k: sha256_file(v)
-                for k, p in outputs.items()
-                if (v := commit_paths[p]) is not None and k != "summary"
-            },
+            "output_sha256": output_hashes,
         }
+        if gzip:
+            summary["outputs"] = {key: str(outputs[key]) for key in output_hashes}
         summary.update(counts)
         stage[outputs["summary"]].write_text(
             json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"

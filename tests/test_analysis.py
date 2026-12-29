@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from kffractbias.analysis import AnalysisConfig, calculate_fractionation_bias
+from kffractbias.analysis import AnalysisConfig, _write_rows, calculate_fractionation_bias
+from kffractbias.io import open_text
 
 
 def write(path: Path, text: str) -> Path:
@@ -34,8 +35,16 @@ def make_inputs(tmp_path):
 
 
 def read_tsv(path):
-    with path.open(encoding="utf-8", newline="") as handle:
+    with open_text(path) as handle:
         return list(csv.DictReader(handle, delimiter="\t"))
+
+
+@pytest.mark.parametrize("suffix", [".tsv", ".tsv.gz"])
+def test_write_rows_preserves_single_column_values(tmp_path, suffix):
+    path = tmp_path / f"genes{suffix}"
+    rows = ({"gene": "gα"}, {"gene": 42})
+    assert _write_rows(path, ("gene",), iter(rows), collect=True) == rows
+    assert read_tsv(path) == [{"gene": "gα"}, {"gene": "42"}]
 
 
 @pytest.mark.parametrize("window_size", [1, 2])

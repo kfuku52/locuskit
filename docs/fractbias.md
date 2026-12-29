@@ -300,8 +300,16 @@ versioned summary JSON.
   page/panel counts (use the PDF for all profiles)
 - `sorghum_maize.synteny/`: retained JCVI working data from `compare` or `selfcompare`
 
+With `--gzip`, the gene and window tables end in `.genes.tsv.gz` and
+`.windows.tsv.gz`. For `selfcompare`, this also compresses the block and depth
+audit TSVs in `.synteny/`. JSON, plots and JCVI files such as BED, CDS and
+anchors keep their usual names and formats. [Reports](comparison.md) accept
+the same flag. In Python, pass `gzip=True` to `AnalysisConfig` or `comparison_report`.
+
 A successful run replaces existing result files with the same output directory
-and prefix. `calculate` does not require an overwrite flag. `--no-plot` omits
+and prefix. Switching compression leaves earlier top-level tables with the
+other extension in place. Use the current summary to identify the new files.
+`calculate` does not require an overwrite flag. `--no-plot` omits
 new figures and removes any old PDF/PNG for that prefix on success. Use a new
 prefix or output directory to preserve an earlier result. `--force` on the
 comparison commands controls replacement of the synteny working directory.

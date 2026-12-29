@@ -102,6 +102,12 @@ def _regex(value: str) -> str:
     return value
 
 
+def _add_gzip_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--gzip", action="store_true", help="Compress result tables as .tsv.gz (default: .tsv)"
+    )
+
+
 def _add_output_options(parser: argparse.ArgumentParser, *, self_comparison: bool = False) -> None:
     parser.add_argument(
         "--output-dir", type=_output_path, default=Path.cwd(), help="Output directory"
@@ -112,6 +118,7 @@ def _add_output_options(parser: argparse.ArgumentParser, *, self_comparison: boo
         default="kffractbias",
         help="Output filename prefix; successful runs replace existing result files",
     )
+    _add_gzip_option(parser)
     if self_comparison:
         parser.add_argument(
             "--name", default="self", help="Genome label used in metadata and plots"
@@ -345,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Compare copy profiles on identical reference BED coordinates. "
         "Masked reports require a mapping_file TSV per query with gene_id, group_id, copy "
         "and segment_id.",
-        epilog="Output suffixes are .loci.tsv, .report_windows.tsv and .report.json. "
+        epilog="Default output suffixes are .loci.tsv, .report_windows.tsv and .report.json. "
         "By default Matplotlib also writes .normalised.{pdf,png,svg}, .raw.{pdf,png,svg} "
         "and .profiles_all.pdf.",
     )
@@ -363,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument(
         "--prefix", default="comparison", type=_prefix, help="Filename prefix (default %(default)s)"
     )
+    _add_gzip_option(report)
     report.add_argument(
         "--window-size",
         type=_positive_int,
@@ -454,6 +462,7 @@ def _analysis_config(
         query_bed=query_bed,
         output_dir=args.output_dir,
         prefix=args.prefix,
+        gzip=args.gzip,
         target_name=args.name if self_comparison else args.target_name,
         query_name=args.name if self_comparison else args.query_name,
         window_size=args.window_size,
@@ -572,6 +581,7 @@ def command_compare(args: argparse.Namespace) -> int:
         args.prefix,
         source_inputs,
         synteny=True,
+        gzip=args.gzip,
         force=args.force,
         keep_failed_work=args.keep_failed_work,
     ) as run:
@@ -643,6 +653,7 @@ def command_selfcompare(args: argparse.Namespace) -> int:
         args.prefix,
         source_inputs,
         synteny=True,
+        gzip=args.gzip,
         force=args.force,
         keep_failed_work=args.keep_failed_work,
     ) as run:
@@ -665,6 +676,7 @@ def command_selfcompare(args: argparse.Namespace) -> int:
                 before_alignment=_before_alignment(args, run),
                 blast_task=args.blast_task or "blastn",
                 screening=args.screening,
+                gzip=args.gzip,
             )
         metadata = {
             "interpretation": (
@@ -793,6 +805,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.manifest,
                 args.output_dir,
                 prefix=args.prefix,
+                gzip=args.gzip,
                 window_size=args.window_size,
                 step_size=args.step_size,
                 denominator=args.denominator,
